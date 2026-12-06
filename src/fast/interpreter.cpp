@@ -4286,6 +4286,44 @@ bool gfx_vtx_hash_handler_custom(F3DGfx** cmd0) {
     return false;
 }
 
+// An archive path command's target, resolved once per command rather than once per run (sturdy-bassoon#314 perf).
+// ResourceManager::LoadResource hashes the path, takes the cache lock and builds a future on every call, and an
+// actor drawing archive geometry replays its list every rendered frame: an RS NPC on limbs is hundreds of these, and
+// a line-up of 36 spent ~3 ms of a 6.9 ms frame here. The key is the path string's own address inside its display
+// list; the stored path catches a freed list whose address was reused, and the weak reference an unloaded resource.
+// Only a resolved path is kept, so one that does not resolve is looked up again next time, as before.
+namespace {
+struct ArchivePathEntry {
+    std::string path;
+    std::weak_ptr<Ship::IResource> resource;
+    void* data;
+    bool archiveFlags; // an XML (archive) resource: the only kind whose vertex flags may carry wind (#209 W1)
+};
+
+} // namespace
+
+static const ArchivePathEntry* ResolveArchivePath(const char* path) {
+    static std::unordered_map<const char*, ArchivePathEntry> sCache;
+    auto hit = sCache.find(path);
+    if (hit != sCache.end() && !hit->second.resource.expired() && hit->second.path == path) {
+        return &hit->second;
+    }
+    auto resourceManager = Ship::Context::GetRawInstance()->GetResourceManager();
+    std::shared_ptr<Ship::IResource> resource = resourceManager->LoadResource(path);
+    void* data = resourceManager->GetResourceRawPointer(resource);
+    if (data == nullptr) {
+        return nullptr;
+    }
+    if (sCache.size() > 65536) {
+        sCache.clear(); // a backstop on growth across many scenes, not a working limit
+    }
+    const bool archiveFlags =
+        resource->GetInitData() != nullptr && resource->GetInitData()->Format == RESOURCE_FORMAT_XML;
+    ArchivePathEntry& e = sCache[path];
+    e = { path, resource, data, archiveFlags };
+    return &e;
+}
+
 bool gfx_vtx_otr_filepath_handler_custom(F3DGfx** cmd0) {
     Interpreter* gfx = mInstance.lock().get();
     F3DGfx* cmd = *cmd0;
@@ -4295,13 +4333,10 @@ bool gfx_vtx_otr_filepath_handler_custom(F3DGfx** cmd0) {
     size_t vtxCnt = cmd->words.w0;
     size_t vtxIdxOff = cmd->words.w1 >> 16;
     size_t vtxDataOff = cmd->words.w1 & 0xFFFF;
-    // The resource, not only its data: an XML vertex resource is an archive's, the only kind whose
-    // flags may carry wind (sturdy-bassoon#209 W1, the guard in fast/StaticMeshCache.h).
-    auto resourceManager = Ship::Context::GetRawInstance()->GetResourceManager();
-    std::shared_ptr<Ship::IResource> vtxResource = resourceManager->LoadResource((const char*)fileName);
-    F3DVtx* vtx = (F3DVtx*)resourceManager->GetResourceRawPointer(vtxResource);
-    const bool archiveFlags = vtxResource != nullptr && vtxResource->GetInitData() != nullptr &&
-                              vtxResource->GetInitData()->Format == RESOURCE_FORMAT_XML;
+    // archiveFlags: the guard in fast/StaticMeshCache.h (sturdy-bassoon#209 W1).
+    const ArchivePathEntry* entry = ResolveArchivePath(fileName);
+    F3DVtx* vtx = entry != nullptr ? (F3DVtx*)entry->data : nullptr;
+    const bool archiveFlags = entry != nullptr && entry->archiveFlags;
     if (vtx == nullptr) {
         // A path that resolves to nothing loads no vertices. Before this check it handed GfxSpVertex
         // a pointer just past null. A bake being recorded is refused rather than frozen with the
@@ -4322,8 +4357,8 @@ bool gfx_vtx_otr_filepath_handler_custom(F3DGfx** cmd0) {
 bool gfx_dl_otr_filepath_handler_custom(F3DGfx** cmd0) {
     F3DGfx* cmd = *cmd0;
     char* fileName = (char*)cmd->words.w1;
-    F3DGfx* nDL =
-        (F3DGfx*)Ship::Context::GetRawInstance()->GetResourceManager()->GetResourceRawPointer((const char*)fileName);
+    const ArchivePathEntry* entry = ResolveArchivePath(fileName);
+    F3DGfx* nDL = entry != nullptr ? (F3DGfx*)entry->data : nullptr;
     if (nDL == nullptr) {
         // Skipped, as a missing G_DL target is: before this check it reached the assert below. A bake
         // being recorded is refused rather than frozen with the piece missing (sturdy-bassoon#171).
