@@ -1665,10 +1665,52 @@ void Interpreter::CalculateNormalDir(const F3DLight_t* light, float coeffs[3]) {
     Interpreter::NormalizeVector(coeffs);
 }
 
+// The matrix a palette gives `addr` this frame (MtxPalette.h, sturdy-bassoon#331): false when no run holds it.
+// Rounded to s15.16 as a replacement is, so the two routes load the same numbers.
+bool Interpreter::PaletteMatrix(const int32_t* addr, float matrix[4][4]) const {
+    const uintptr_t a = (uintptr_t)addr;
+    size_t lo = 0;
+    size_t hi = mMtxPaletteCount;
+    while (lo < hi) { // the last run starting at or before a
+        const size_t mid = (lo + hi) / 2;
+        if ((uintptr_t)mMtxPalettes[mid].dest <= a) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    if (lo == 0) {
+        return false;
+    }
+    const MtxPalette& p = mMtxPalettes[lo - 1];
+    const uintptr_t off = a - (uintptr_t)p.dest;
+    if (off >= (uintptr_t)p.count * sizeof(Mtx) || off % sizeof(Mtx) != 0) {
+        return false;
+    }
+    const float* o = p.prev + (off / sizeof(Mtx)) * 12;
+    const float* n = p.now + (off / sizeof(Mtx)) * 12;
+    float l[12];
+    for (int k = 0; k < 12; k++) {
+        l[k] = o[k] + (n[k] - o[k]) * p.t;
+    }
+    // local[i][j] is l[j * 4 + i] for j < 3, and its fourth column (0, 0, 0, 1): local * base.
+    for (int i = 0; i < 4; i++) {
+        for (int j = 0; j < 4; j++) {
+            float v = l[i] * p.base[0][j] + l[4 + i] * p.base[1][j] + l[8 + i] * p.base[2][j];
+            if (i == 3) {
+                v += p.base[3][j];
+            }
+            matrix[i][j] = (int)(v * 65536.0f) * (1.0f / 65536.0f);
+        }
+    }
+    return true;
+}
+
 void Interpreter::GfxSpMatrix(uint8_t parameters, const int32_t* addr) {
     float matrix[4][4];
 
-    if (auto it = mCurMtxReplacements->find((Mtx*)addr); it != mCurMtxReplacements->end()) {
+    if (mMtxPaletteCount != 0 && PaletteMatrix(addr, matrix)) {
+    } else if (auto it = mCurMtxReplacements->find((Mtx*)addr); it != mCurMtxReplacements->end()) {
         for (int i = 0; i < 4; i++) {
             for (int j = 0; j < 4; j++) {
                 float v = it->second.mf[i][j];
@@ -6049,6 +6091,9 @@ void Interpreter::Run(Gfx* commands, const std::unordered_map<Mtx*, MtxF>& mtx_r
 
         assert(0 && "active framebuffer was never reset back to original");
     }
+    // sturdy-bassoon#331: a frame's palettes are that frame's only (interpreter.h).
+    mMtxPalettes = nullptr;
+    mMtxPaletteCount = 0;
 }
 
 void Interpreter::EndFrame() {

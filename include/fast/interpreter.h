@@ -14,6 +14,7 @@
 
 #include "fast/lus_gbi.h"
 #include "fast/types.h"
+#include "fast/MtxPalette.h"
 #include "fast/ucodehandlers.h"
 #include "backends/gfx_rendering_api.h"
 #include "fast/debug/GfxDebugger.h"
@@ -641,6 +642,14 @@ class Interpreter {
     // 0 = previous tick, 1 = current tick. Set by the port before each
     // DrawAndRunGraphicsCommands call, like mInterpolationIndex.
     float mInterpolationT = 1.0f;
+    // This frame's matrix palettes (MtxPalette.h, sturdy-bassoon#331), sorted by dest and not overlapping. Set by
+    // the port before each DrawAndRunGraphicsCommands call; Run clears it when it returns, because the addresses
+    // are the tick's own and mean something else a tick later.
+    const MtxPalette* mMtxPalettes = nullptr;
+    size_t mMtxPaletteCount = 0;
+
+  private:
+    bool PaletteMatrix(const int32_t* addr, float matrix[4][4]) const;
 };
 
 void gfx_set_target_ucode(UcodeHandlers ucode);
