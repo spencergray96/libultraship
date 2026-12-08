@@ -64,6 +64,8 @@ constexpr uint32_t STATIC_BAKE_CB_SLOT = 3;
 // The baked draws' second vertex-stage buffer, StaticBakeAnimUniforms (sturdy-bassoon#187 A1): the
 // next register, so one VSSetConstantBuffers call binds both.
 constexpr uint32_t STATIC_BAKE_ANIM_CB_SLOT = STATIC_BAKE_CB_SLOT + 1;
+// A skinned list's palette (sturdy-bassoon#331): StaticBakeSkinCB, vertex stage only.
+constexpr uint32_t STATIC_BAKE_SKIN_CB_SLOT = STATIC_BAKE_CB_SLOT + 2;
 
 struct Coord {
     int x, y;
@@ -188,6 +190,7 @@ class GfxRenderingAPIDX11 final : public GfxRenderingAPI {
     void ReleaseStaticTexture(uint32_t handle) override;
     void DrawStaticTriangles(const StaticBakeDraw& draw, const StaticBakeUniforms& uniforms,
                              const StaticBakeAnimUniforms& anim) override;
+    void SetStaticBakeSkin(const StaticBakeSkin* skin) override;
 
     PFN_D3D11_CREATE_DEVICE mDX11CreateDevice;
     Microsoft::WRL::ComPtr<ID3D11DeviceContext> mContext;
@@ -227,7 +230,7 @@ class GfxRenderingAPIDX11 final : public GfxRenderingAPI {
     // edgeTwin (sturdy-bassoon#230): the edge twin, whose vertex stage also outputs the boundary fog term to the edge
     // layer's pixel stage, from the same recorded stream.
     struct ShaderProgramD3D11* LookupOrCreateStaticShader(struct ShaderProgramD3D11* base, uint8_t shadeMask,
-                                                          bool edgeTwin = false);
+                                                          bool edgeTwin = false, bool skinned = false);
 
     HMODULE mDX11Module;
 
@@ -298,7 +301,12 @@ class GfxRenderingAPIDX11 final : public GfxRenderingAPI {
     // address-stable, which is what lets StaticMeshCache hold raw ShaderProgram* across further
     // insertions.
     // Keyed by the edge twin flag too (sturdy-bassoon#230).
-    std::map<std::tuple<uint64_t, uint32_t, uint8_t, bool>, struct ShaderProgramD3D11> mStaticShaderPool;
+    // And by the skinned flag (sturdy-bassoon#331): a skinned list's twin reads a palette.
+    std::map<std::tuple<uint64_t, uint32_t, uint8_t, bool, bool>, struct ShaderProgramD3D11> mStaticShaderPool;
+    // The palette the next baked draws read (SetStaticBakeSkin), its buffer, and whether the buffer holds it.
+    const StaticBakeSkin* mStaticSkin = nullptr;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> mStaticSkinCb;
+    bool mStaticSkinUploaded = false;
     // Persistent vertex buffers for baked meshes. Index 0 is never handed out (0 means failure).
     std::vector<Microsoft::WRL::ComPtr<ID3D11Buffer>> mStaticBuffers;
     Microsoft::WRL::ComPtr<ID3D11Buffer> mStaticBakeCb;

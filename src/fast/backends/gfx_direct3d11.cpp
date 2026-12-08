@@ -1042,7 +1042,8 @@ void GfxRenderingAPIDX11::DrawTriangles(float buf_vbo[], size_t buf_vbo_len, siz
 //     buffer (the wobble, sturdy-bassoon#216 W): result.inputN.a times StaticBakeWobble's factor. Only
 //     a program with alpha has alpha inputs to fade. A vertex recorded without one is not touched.
 static bool StaticBakePatchSource(std::string& src, bool hasFog, uint8_t shadeMask, bool samplesTexel0,
-                                  bool samplesTexel1, bool hasAlpha, int numInputs, bool edgeTwin) {
+                                  bool samplesTexel1, bool hasAlpha, int numInputs, bool edgeTwin,
+                                  bool skinned) {
     static const char* kPosMarker = "result.position = position;";
     static const char* kFogMarker = "result.fog = fog;";
     static const char* kUv0Marker = "result.uv0 = uv0;";
@@ -1133,7 +1134,68 @@ static bool StaticBakePatchSource(std::string& src, bool hasFog, uint8_t shadeMa
           "    return 1.0 - uWobble.y * d * 0.5 * (1.0 - cos(6.28318531 * (uWobble.x + p)));\n"
           "}\n\n";
 
-    if (shadeMask != 0) {
+    // A skinned list (sturdy-bassoon#331 option 1, a spike): the palette, StaticBakeSkin member for member, and the
+    // slot's matrix as Interpreter::PaletteMatrix builds it, in its order: each of the slot's three rows blended
+    // between the two poses, the 3x4 they make times the base, every element rounded to s15.16 as a matrix load
+    // is. The slot is the code a recorded w carries, where a room's vertex carries a wind code. The four rows out
+    // are the modelview's, so a vertex is x * r0 + y * r1 + z * r2 + r3.
+    if (skinned) {
+        const std::string slots = std::to_string(3 * STATIC_BAKE_SKIN_MAX_SLOTS);
+        cb += "cbuffer StaticBakeSkinCB : register(b";
+        cb += std::to_string(STATIC_BAKE_SKIN_CB_SLOT);
+        cb += ") {\n"
+              "    row_major float4x4 uSkinBase;\n"
+              "    float4 uSkinT;\n"
+              "    float4 uSkinPrev[" +
+              slots +
+              "];\n"
+              "    float4 uSkinNow[" +
+              slots +
+              "];\n"
+              "};\n\n"
+              "void StaticBakeSkinRows(float w, out float3 r0, out float3 r1, out float3 r2, out float3 r3) {\n"
+              "    int s = 3 * (int)floor(w * 0.25);\n"
+              "    precise float4 l0 = uSkinPrev[s] + (uSkinNow[s] - uSkinPrev[s]) * uSkinT.x;\n"
+              "    precise float4 l1 = uSkinPrev[s + 1] + (uSkinNow[s + 1] - uSkinPrev[s + 1]) * uSkinT.x;\n"
+              "    precise float4 l2 = uSkinPrev[s + 2] + (uSkinNow[s + 2] - uSkinPrev[s + 2]) * uSkinT.x;\n"
+              "    float3 b0 = uSkinBase[0].xyz;\n"
+              "    float3 b1 = uSkinBase[1].xyz;\n"
+              "    float3 b2 = uSkinBase[2].xyz;\n"
+              "    precise float3 v0 = l0.x * b0 + l1.x * b1 + l2.x * b2;\n"
+              "    precise float3 v1 = l0.y * b0 + l1.y * b1 + l2.y * b2;\n"
+              "    precise float3 v2 = l0.z * b0 + l1.z * b1 + l2.z * b2;\n"
+              "    precise float3 v3 = l0.w * b0 + l1.w * b1 + l2.w * b2 + uSkinBase[3].xyz;\n"
+              "    r0 = trunc(v0 * 65536.0) * (1.0 / 65536.0);\n"
+              "    r1 = trunc(v1 * 65536.0) * (1.0 / 65536.0);\n"
+              "    r2 = trunc(v2 * 65536.0) * (1.0 / 65536.0);\n"
+              "    r3 = trunc(v3 * 65536.0) * (1.0 / 65536.0);\n"
+              "}\n\n";
+    }
+
+    if (shadeMask != 0 && skinned) {
+        // The same sum as below, with CalculateNormalDir's step done here for the vertex's own slot: the light's
+        // direction (uLightDir holds dir / 127, not a coefficient) through the transposed rows, normalised.
+        cb += "float3 StaticBakeLight(float3 n, float3 r0, float3 r1, float3 r2) {\n"
+              "    precise float3 c = uAmbient.rgb;\n"
+              "    for (uint i = 0; i < uNumDirLights; i++) {\n"
+              "        float3 d = uLightDir[i].xyz;\n"
+              "        precise float3 k;\n"
+              "        k.x = d.x * r0.x + d.y * r0.y + d.z * r0.z;\n"
+              "        k.y = d.x * r1.x + d.y * r1.y + d.z * r1.z;\n"
+              "        k.z = d.x * r2.x + d.y * r2.y + d.z * r2.z;\n"
+              "        precise float len = sqrt(k.x * k.x + k.y * k.y + k.z * k.z);\n"
+              "        k = k / len;\n"
+              "        precise float intensity = n.x * k.x;\n"
+              "        intensity = intensity + n.y * k.y;\n"
+              "        intensity = intensity + n.z * k.z;\n"
+              "        intensity = intensity / 127.0;\n"
+              "        if (intensity > 0.0) {\n"
+              "            c = trunc(c + intensity * uLightColor[i].rgb);\n"
+              "        }\n"
+              "    }\n"
+              "    return min(c, 255.0) / 255.0;\n"
+              "}\n\n";
+    } else if (shadeMask != 0) {
         // GfxSpVertex's directional-light sum, in its own order and units: start from the ambient
         // bytes, add (n . dir) / 127 x colour per light that faces the vertex, truncating to a whole
         // number after each light, and clamp at 255. `precise` stops the compiler fusing or
@@ -1178,8 +1240,8 @@ static bool StaticBakePatchSource(std::string& src, bool hasFog, uint8_t shadeMa
         if (end == std::string::npos) {
             return false;
         }
-        src.insert(end + 1,
-                   "\n    if (fmod(position.w, 4.0) > 1.5) { " + name + ".rgb = StaticBakeLight(" + name + ".rgb); }");
+        src.insert(end + 1, "\n    if (fmod(position.w, 4.0) > 1.5) { " + name + ".rgb = StaticBakeLight(" + name +
+                                (skinned ? ".rgb, skinR0, skinR1, skinR2); }" : ".rgb); }"));
     }
 
     // The wobble (#216 W): each alpha input's pass-through line, `result.inputN = inputN;` in a program with
@@ -1241,6 +1303,17 @@ static bool StaticBakePatchSource(std::string& src, bool hasFog, uint8_t shadeMa
                           "    float4 bakeClip = mul(float4(bakePos, 1.0), uMVP);\n"
                           "    result.position = float4(bakeClip.x, bakeClip.y, "
                           "(bakeClip.z + bakeClip.w) * 0.5, bakeClip.w);";
+    if (skinned) {
+        // No bend: the code in w is the slot. The position goes through the slot's rows to world space, which is
+        // what the fog below reads as bakePos (Replay hands a skinned list the identity for uFogEdgeModel).
+        posCode = "float3 skinR0, skinR1, skinR2, skinR3;\n"
+                  "    StaticBakeSkinRows(position.w, skinR0, skinR1, skinR2, skinR3);\n"
+                  "    precise float3 bakePos = position.x * skinR0 + position.y * skinR1 + position.z * skinR2 + "
+                  "skinR3;\n"
+                  "    float4 bakeClip = mul(float4(bakePos, 1.0), uMVP);\n"
+                  "    result.position = float4(bakeClip.x, bakeClip.y, "
+                  "(bakeClip.z + bakeClip.w) * 0.5, bakeClip.w);";
+    }
     const size_t posAt2 = src.find(kPosMarker);
     src.replace(posAt2, strlen(kPosMarker), posCode);
 
@@ -1291,8 +1364,9 @@ static bool StaticBakePatchSource(std::string& src, bool hasFog, uint8_t shadeMa
 }
 
 struct ShaderProgramD3D11* GfxRenderingAPIDX11::LookupOrCreateStaticShader(struct ShaderProgramD3D11* base,
-                                                                           uint8_t shadeMask, bool edgeTwin) {
-    const auto key = std::make_tuple(base->shader_id0, (uint32_t)base->shader_id1, shadeMask, edgeTwin);
+                                                                           uint8_t shadeMask, bool edgeTwin,
+                                                                           bool skinned) {
+    const auto key = std::make_tuple(base->shader_id0, (uint32_t)base->shader_id1, shadeMask, edgeTwin, skinned);
     auto it = mStaticShaderPool.find(key);
     if (it != mStaticShaderPool.end()) {
         // A failed compile leaves a program with no vertex shader; remember that rather than
@@ -1330,7 +1404,8 @@ struct ShaderProgramD3D11* GfxRenderingAPIDX11::LookupOrCreateStaticShader(struc
         return nullptr;
     }
     if (!StaticBakePatchSource(source, cc_features.opt_fog, shadeMask, cc_features.usedTextures[0],
-                               cc_features.usedTextures[1], cc_features.opt_alpha, cc_features.numInputs, edgeTwin)) {
+                               cc_features.usedTextures[1], cc_features.opt_alpha, cc_features.numInputs, edgeTwin,
+                               skinned)) {
         // Dump the vertex stage as generated, so a template change that moves the markers is one
         // log read to diagnose rather than a rebuild.
         const size_t at = source.find("VSMain");
@@ -1412,7 +1487,13 @@ bool GfxRenderingAPIDX11::PrepareStaticShader(struct ShaderProgram* prg, uint8_t
     if (prg == nullptr) {
         return false;
     }
-    return LookupOrCreateStaticShader((struct ShaderProgramD3D11*)prg, shadeMask) != nullptr;
+    return LookupOrCreateStaticShader((struct ShaderProgramD3D11*)prg, shadeMask, false, mStaticSkin != nullptr) !=
+           nullptr;
+}
+
+void GfxRenderingAPIDX11::SetStaticBakeSkin(const StaticBakeSkin* skin) {
+    mStaticSkin = skin;
+    mStaticSkinUploaded = false;
 }
 
 uint8_t GfxRenderingAPIDX11::GetShaderNumFloats(struct ShaderProgram* prg) {
@@ -1576,18 +1657,56 @@ void GfxRenderingAPIDX11::DrawStaticTriangles(const StaticBakeDraw& draw, const 
     const bool edgeTwin = mPerFrameCbData.sky_fog_mode != SKY_FOG_OFF &&
                          mPerFrameCbData.sky_fog_scope == SKY_FOG_SCOPE_EDGE && uniforms.fogEdge[2] > 0.5f &&
                          (((struct ShaderProgramD3D11*)draw.prg)->shader_id1 & SHADER_OPT(FOG)) != 0;
+    const bool skinned = mStaticSkin != nullptr;
     struct ShaderProgramD3D11* variant = nullptr;
     if (edgeTwin) {
-        variant = LookupOrCreateStaticShader((struct ShaderProgramD3D11*)draw.prg, draw.shadeMask, true);
+        variant = LookupOrCreateStaticShader((struct ShaderProgramD3D11*)draw.prg, draw.shadeMask, true, skinned);
         if (variant != nullptr) {
             SkyFogNoteEdgeBakedDraw();
         }
     }
     if (variant == nullptr) {
-        variant = LookupOrCreateStaticShader((struct ShaderProgramD3D11*)draw.prg, draw.shadeMask);
+        variant = LookupOrCreateStaticShader((struct ShaderProgramD3D11*)draw.prg, draw.shadeMask, false, skinned);
     }
     if (variant == nullptr) {
         return;
+    }
+    // The palette (sturdy-bassoon#331), sent once for the draws of one SetStaticBakeSkin: the base and t, then the
+    // two poses' rows, each written only as far as the list has slots.
+    if (skinned) {
+        constexpr UINT kPoseBytes = 3 * STATIC_BAKE_SKIN_MAX_SLOTS * 4 * sizeof(float);
+        constexpr UINT kHeadBytes = 16 * sizeof(float) + 4 * sizeof(float);
+        if (!mStaticSkinCb) {
+            D3D11_BUFFER_DESC desc;
+            ZeroMemory(&desc, sizeof(desc));
+            desc.Usage = D3D11_USAGE_DYNAMIC;
+            desc.ByteWidth = kHeadBytes + 2 * kPoseBytes;
+            desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+            desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+            if (FAILED(mDevice->CreateBuffer(&desc, nullptr, mStaticSkinCb.GetAddressOf()))) {
+                return;
+            }
+        }
+        if (!mStaticSkinUploaded) {
+            if (mStaticSkin->count > (uint32_t)STATIC_BAKE_SKIN_MAX_SLOTS) {
+                return;
+            }
+            D3D11_MAPPED_SUBRESOURCE ms;
+            ZeroMemory(&ms, sizeof(ms));
+            if (FAILED(mContext->Map(mStaticSkinCb.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) {
+                return;
+            }
+            uint8_t* at = (uint8_t*)ms.pData;
+            const float tRow[4] = { mStaticSkin->t, 0.0f, 0.0f, 0.0f };
+            const size_t poseBytes = (size_t)mStaticSkin->count * 12 * sizeof(float);
+            memcpy(at, mStaticSkin->base, 16 * sizeof(float));
+            memcpy(at + 16 * sizeof(float), tRow, sizeof(tRow));
+            memcpy(at + kHeadBytes, mStaticSkin->prev, poseBytes);
+            memcpy(at + kHeadBytes + kPoseBytes, mStaticSkin->now, poseBytes);
+            mContext->Unmap(mStaticSkinCb.Get(), 0);
+            mStaticSkinUploaded = true;
+        }
+        mContext->VSSetConstantBuffers(STATIC_BAKE_SKIN_CB_SLOT, 1, mStaticSkinCb.GetAddressOf());
     }
 
     ApplyDepthAndRasterState();

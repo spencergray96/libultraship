@@ -1707,9 +1707,24 @@ bool Interpreter::PaletteMatrix(const int32_t* addr, float matrix[4][4]) const {
 }
 
 void Interpreter::GfxSpMatrix(uint8_t parameters, const int32_t* addr) {
+#ifdef ENABLE_STATIC_BAKE
+    // A skinned list's record pass (sturdy-bassoon#331, StaticMeshCache.h): the load names a slot of the palette
+    // and changes no matrix, so the vertices after it record in the slot's own space.
+    if (gStaticBakeSkinRecording) {
+        const uintptr_t base = mSegmentPointers[STATIC_BAKE_SKIN_SEGMENT];
+        const uintptr_t off = (uintptr_t)addr - base;
+        if ((uintptr_t)addr < base || off % sizeof(Mtx) != 0 ||
+            off / sizeof(Mtx) >= (uintptr_t)STATIC_BAKE_SKIN_MAX_SLOTS) {
+            StaticBakeAbort(this, "a skinned list loaded a matrix from outside its palette");
+        } else {
+            gStaticBakeSkinSlot = (uint16_t)(off / sizeof(Mtx));
+        }
+        return;
+    }
+#endif
     float matrix[4][4];
 
-    if (mMtxPaletteCount != 0 && PaletteMatrix(addr, matrix)) {
+    if (mMtxPaletteCount != 0 && !mMtxPalettesSkinOnly && PaletteMatrix(addr, matrix)) {
     } else if (auto it = mCurMtxReplacements->find((Mtx*)addr); it != mCurMtxReplacements->end()) {
         for (int i = 0; i < 4; i++) {
             for (int j = 0; j < 4; j++) {
@@ -1765,6 +1780,11 @@ void Interpreter::GfxSpMatrix(uint8_t parameters, const int32_t* addr) {
 }
 
 void Interpreter::GfxSpPopMatrix(uint32_t count) {
+#ifdef ENABLE_STATIC_BAKE
+    if (gStaticBakeSkinRecording) {
+        return; // sturdy-bassoon#331: nothing was loaded, so nothing pops
+    }
+#endif
     while (count--) {
         if (mRsp->modelview_matrix_stack_size > 0) {
             --mRsp->modelview_matrix_stack_size;
@@ -2036,6 +2056,11 @@ void Interpreter::GfxSpVertex(size_t n_vertices, size_t dest_index, const F3DVtx
                     BendForWind(ob, code, mWind.k, mWind.b, mWind.lineScale);
                 }
             }
+        }
+        if (gStaticBakeSkinRecording) {
+            // sturdy-bassoon#331: the recording's w carries the vertex's palette slot where wind's code rides.
+            d->windCode = gStaticBakeSkinSlot;
+            d->wobbleCode = 0;
         }
 #endif
 

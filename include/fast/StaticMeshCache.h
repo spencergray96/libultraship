@@ -88,6 +88,24 @@ bool StaticBakeSortsByMaterial();
 // when it is switched on.
 void StaticBakeRegister(const void* displayList);
 
+// A SKINNED list (sturdy-bassoon#331 option 1, a spike): a display list that loads one matrix a slot from segment
+// 0x0D and draws under it, as an RS NPC's limb list does. Its record pass keeps each vertex in its slot's own
+// space with the slot in the recorded w, and its replay hands the backend the frame's MtxPalette for that segment
+// (Interpreter::mMtxPalettes), so the vertex stage does the blend, the transform, the lighting and the fog. A
+// frame with no palette for the segment is interpreted. StaticBakeForgetSkinned drops every such registration.
+void StaticBakeRegisterSkinned(const void* displayList);
+void StaticBakeForgetSkinned();
+// Skinned lists registered and baked, and since launch: replays, and intercepts that found no palette.
+struct StaticBakeSkinStats {
+    uint32_t registered = 0;
+    uint32_t baked = 0;
+    uint32_t rejected = 0;
+    uint64_t replays = 0;
+    uint64_t noPalette = 0;
+    const char* rejectReason = nullptr; // one rejected list's reason
+};
+StaticBakeSkinStats StaticBakeGetSkinStats();
+
 // Drop every registration and release every GPU buffer. Call on a scene change: the next scene's
 // display lists are different symbols, and nothing else would ever free the old buffers.
 void StaticBakeReset();
@@ -442,6 +460,12 @@ StaticBakeWobbleStats StaticBakeGetWobbleStats();
 // global rather than anything that needs a lock or a lookup: there is exactly one Interpreter,
 // and it is only ever written between commands on that same thread.
 extern bool gStaticBakeRecording;
+// True while the recording is a skinned list's (sturdy-bassoon#331): a matrix load sets gStaticBakeSkinSlot and
+// changes no matrix, and each vertex loaded carries the slot into the recording.
+extern bool gStaticBakeSkinRecording;
+extern uint16_t gStaticBakeSkinSlot;
+// The segment a skinned list's matrices come through.
+constexpr int STATIC_BAKE_SKIN_SEGMENT = 0x0D;
 
 // Called at every G_DL that would call into a display list. Returns true when the list was
 // replayed from its baked buffer and the caller must skip the walk entirely.

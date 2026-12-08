@@ -647,6 +647,9 @@ class Interpreter {
     // are the tick's own and mean something else a tick later.
     const MtxPalette* mMtxPalettes = nullptr;
     size_t mMtxPaletteCount = 0;
+    // The palettes are for skinned replays alone (StaticMeshCache.h): a matrix load reads the display list's own
+    // matrix. The host sets it on a tick's last frame, whose matrices are the tick's.
+    bool mMtxPalettesSkinOnly = false;
 
   private:
     bool PaletteMatrix(const int32_t* addr, float matrix[4][4]) const;

@@ -201,6 +201,21 @@ struct StaticBakeDraw {
     uint32_t textures[STATIC_BAKE_TEXTURE_SLOTS];
 };
 
+// A skinned replay (sturdy-bassoon#331 option 1, a spike): the palette the draws after SetStaticBakeSkin read. A
+// recorded vertex of a skinned list carries its slot in w (lit flag + 4 x slot, where a room's vertex carries a
+// wind code), in the slot's own space; the twin's vertex stage builds the slot's matrix,
+//     lerp(prev[slot], now[slot], t) * base
+// as Interpreter::PaletteMatrix does, and transforms, lights and fogs the vertex under it. The uniforms' mvp is
+// then the projection alone and its light directions are the lights' own (dir / 127), not CalculateNormalDir's.
+constexpr int STATIC_BAKE_SKIN_MAX_SLOTS = 512; // 2 x 3 x 512 float4 registers of a constant buffer's 4096
+struct StaticBakeSkin {
+    float base[4][4];  // MtxPalette's base
+    float t;           // 0 = prev, 1 = now
+    uint32_t count;    // slots, at most STATIC_BAKE_SKIN_MAX_SLOTS
+    const float* prev; // count * 12 floats, MtxPalette's layout
+    const float* now;
+};
+
 // A hash function used to hash a: pair<float, float>
 struct hash_pair_ff {
     size_t operator()(const std::pair<float, float>& p) const {
@@ -308,6 +323,11 @@ class GfxRenderingAPI {
     // true (or invalidated) so the next interpreted draw rebinds whatever it needs.
     virtual void DrawStaticTriangles(const StaticBakeDraw& draw, const StaticBakeUniforms& uniforms,
                                      const StaticBakeAnimUniforms& anim) {
+    }
+
+    // The palette for the baked draws that follow (sturdy-bassoon#331, StaticBakeSkin), or null for plain ones.
+    // The pointer is read at the next PrepareStaticShader and DrawStaticTriangles, so it outlives them.
+    virtual void SetStaticBakeSkin(const StaticBakeSkin* skin) {
     }
 
     // ---- Mipmaps for the host's own textures (sturdy-bassoon#146, fast/TextureMips.h). ----

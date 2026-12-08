@@ -16,6 +16,8 @@
 namespace Fast {
 
 bool gStaticBakeRecording = false;
+bool gStaticBakeSkinRecording = false;
+uint16_t gStaticBakeSkinSlot = 0;
 bool gStaticBakeScrollsBound = false;
 bool gStaticBakeWindOn = StaticBakeWind{}.amplitude != 0.0f;
 uint32_t gStaticBakeWindGeneration = 0;
@@ -94,6 +96,7 @@ struct Entry {
     // And the depths its wobble corners carry (#222): bit d for depth d, for `staticbake props`.
     uint64_t wobbleDepths = 0;
     const char* rejectReason = nullptr; // a literal, set wherever state becomes Rejected
+    bool skinned = false;               // sturdy-bassoon#331: StaticBakeRegisterSkinned
 };
 
 void Reject(Entry& e, const char* reason) {
@@ -117,6 +120,23 @@ size_t sRecordDepth = 0;
 float sSavedMpMatrix[4][4];
 bool sRecordAborted = false;
 const char* sAbortReason = nullptr;
+// sturdy-bassoon#331: the palette a skinned replay reads, kept for the backend until the next one.
+StaticBakeSkin sSkin = {};
+uint64_t sSkinReplays = 0;
+uint64_t sSkinNoPalette = 0;
+
+// The frame's palette for the matrices segment 0x0D points at, or null: none this frame, or too long for the
+// backend's buffer.
+const MtxPalette* SkinPalette(Interpreter* gfx) {
+    const void* seg = (const void*)gfx->mSegmentPointers[STATIC_BAKE_SKIN_SEGMENT];
+    for (size_t i = 0; i < gfx->mMtxPaletteCount; i++) {
+        const MtxPalette& p = gfx->mMtxPalettes[i];
+        if (p.dest == seg) {
+            return p.count <= (uint32_t)STATIC_BAKE_SKIN_MAX_SLOTS ? &p : nullptr;
+        }
+    }
+    return nullptr;
+}
 // The cull mode and shade-input mask the triangles now in the interpreter's staging buffer were
 // emitted under. 0xFF until the first triangle of a recording, so that first triangle always opens
 // a fresh batch. (0xFF is never a real mask: a combiner has at most 7 inputs.)
@@ -369,6 +389,8 @@ void BeginRecording(Interpreter* gfx, const void* key, Entry& e) {
     // g_exec_stack.call() pushes exactly one frame for the display list we are about to enter.
     sRecordDepth = g_exec_stack.cmd_stack.size() + 1;
     gStaticBakeRecording = true;
+    gStaticBakeSkinRecording = e.skinned;
+    gStaticBakeSkinSlot = 0;
 }
 
 // The RSP counts the ambient light among its lights, last.
@@ -405,10 +427,18 @@ void Replay(Interpreter* gfx, Entry& e) {
         gfx->mRdp->viewport_or_scissor_changed = false;
     }
 
+    // A skinned list (sturdy-bassoon#331): the frame's palette, or nothing drawn. StaticBakeIntercept has already
+    // found one; this is the same lookup, so only a recording's own replay could miss.
+    const MtxPalette* palette = e.skinned ? SkinPalette(gfx) : nullptr;
+    if (e.skinned && palette == nullptr) {
+        return;
+    }
+
     StaticBakeUniforms u = {};
     // Room display lists run under an identity modelview (gSPMatrix(&gMtxClear, ...) in z_room.c),
     // so MP_matrix at this point *is* the camera - already corrected for frame interpolation.
-    memcpy(u.mvp, gfx->mRsp->MP_matrix, sizeof(u.mvp));
+    // A skinned list's vertex stage applies the slot's modelview itself, so it gets the projection alone.
+    memcpy(u.mvp, e.skinned ? gfx->mRsp->P_matrix : gfx->mRsp->MP_matrix, sizeof(u.mvp));
     const float aspect = AspectScale(gfx);
     for (int i = 0; i < 4; i++) {
         u.mvp[i][0] *= aspect;
@@ -437,6 +467,11 @@ void Replay(Interpreter* gfx, Entry& e) {
             u.fogEdgeModel[0][r] = mv[r][0];
             u.fogEdgeModel[1][r] = mv[r][2];
         }
+        if (e.skinned) { // the vertex stage's position is already the world's
+            memset(u.fogEdgeModel, 0, sizeof(u.fogEdgeModel));
+            u.fogEdgeModel[0][0] = 1.0f;
+            u.fogEdgeModel[1][2] = 1.0f;
+        }
         memcpy(u.fogEdgeRects, edge.rects, edge.count * sizeof(edge.rects[0]));
     }
 
@@ -452,10 +487,26 @@ void Replay(Interpreter* gfx, Entry& e) {
     u.numDirLights = (uint32_t)numDir;
     for (int i = 0; i < numDir; i++) {
         const F3DLight_t& light = gfx->mRsp->current_lights[i].l;
-        gfx->CalculateNormalDir(&light, u.lightDir[i]);
+        if (e.skinned) {
+            // The light's own direction: the vertex stage does CalculateNormalDir's step under each slot's rows.
+            for (int c = 0; c < 3; c++) {
+                u.lightDir[i][c] = light.dir[c] / 127.0f;
+            }
+        } else {
+            gfx->CalculateNormalDir(&light, u.lightDir[i]);
+        }
         for (int c = 0; c < 3; c++) {
             u.lightColor[i][c] = (float)light.col[c];
         }
+    }
+    if (e.skinned) {
+        memcpy(sSkin.base, palette->base, sizeof(sSkin.base));
+        sSkin.t = palette->t;
+        sSkin.count = palette->count;
+        sSkin.prev = palette->prev;
+        sSkin.now = palette->now;
+        gfx->mRapi->SetStaticBakeSkin(&sSkin);
+        sSkinReplays++;
     }
 
     // What moves (#187 A1): per list entry the wind registers; per draw each slot's scroll offset, 0 for a
@@ -511,6 +562,9 @@ void Replay(Interpreter* gfx, Entry& e) {
     // The backend has just bound a shader and a vertex buffer the interpreter knows nothing
     // about. Clearing the memo makes the next interpreted triangle re-run its own binding path;
     // without it the corruption shows up in whatever draws *after* a baked room, not in the room.
+    if (e.skinned) {
+        gfx->mRapi->SetStaticBakeSkin(nullptr);
+    }
     //
     // Textures need nothing here. The draws bound their held textures straight to the GPU and left
     // the backend's own memo saying so, so the next interpreted draw rebinds any slot that differs.
@@ -625,6 +679,7 @@ void FinishRecording(Interpreter* gfx) {
     gfx->Flush(); // capture the tail batch while still recording
 
     gStaticBakeRecording = false;
+    gStaticBakeSkinRecording = false;
     memcpy(gfx->mRsp->MP_matrix, sSavedMpMatrix, sizeof(sSavedMpMatrix));
 
     Entry* e = sRecording;
@@ -646,6 +701,11 @@ void FinishRecording(Interpreter* gfx) {
     // difference between a wrong picture and a clean fallback, so it is checked before anything is
     // uploaded rather than diagnosed from a corrupt frame.
     if (!rejected) {
+        // A skinned list's twins are the skinned ones (sturdy-bassoon#331): the backend builds what the skin
+        // it holds asks for. Any skin says so; Replay sets the frame's own.
+        if (e->skinned) {
+            gfx->mRapi->SetStaticBakeSkin(&sSkin);
+        }
         for (const BakedDraw& d : e->draws) {
             if (!gfx->mRapi->PrepareStaticShader(d.gpu.prg, d.gpu.shadeMask)) {
                 rejected = true;
@@ -661,6 +721,10 @@ void FinishRecording(Interpreter* gfx) {
                 break;
             }
         }
+    }
+
+    if (e->skinned) {
+        gfx->mRapi->SetStaticBakeSkin(nullptr);
     }
 
     const size_t listOrderDraws = e->draws.size();
@@ -759,12 +823,52 @@ void StaticBakeRegister(const void* displayList) {
     sEntries.emplace(displayList, Entry{});
 }
 
+void StaticBakeRegisterSkinned(const void* displayList) {
+    if (displayList == nullptr) {
+        return;
+    }
+    Entry e;
+    e.skinned = true;
+    sEntries.emplace(displayList, std::move(e));
+}
+
+void StaticBakeForgetSkinned() {
+    for (auto it = sEntries.begin(); it != sEntries.end();) {
+        if (it->second.skinned && &it->second != sRecording) {
+            ReleaseGpu(it->second);
+            it = sEntries.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+StaticBakeSkinStats StaticBakeGetSkinStats() {
+    StaticBakeSkinStats st;
+    for (const auto& kv : sEntries) {
+        if (!kv.second.skinned) {
+            continue;
+        }
+        st.registered++;
+        if (kv.second.state == BakeState::Baked) {
+            st.baked++;
+        } else if (kv.second.state == BakeState::Rejected) {
+            st.rejected++;
+            st.rejectReason = kv.second.rejectReason;
+        }
+    }
+    st.replays = sSkinReplays;
+    st.noPalette = sSkinNoPalette;
+    return st;
+}
+
 void StaticBakeReset() {
     for (auto& kv : sEntries) {
         ReleaseGpu(kv.second);
     }
     sEntries.clear();
     gStaticBakeRecording = false;
+    gStaticBakeSkinRecording = false;
     sRecording = nullptr;
     sRecordingKey = nullptr;
 }
@@ -1034,6 +1138,11 @@ bool StaticBakeIntercept(Interpreter* gfx, void* displayList) {
     if (!LightsFitReplay(gfx)) {
         return false;
     }
+    // A skinned list needs the frame's palette, to record as well as to replay (sturdy-bassoon#331).
+    if (e.skinned && SkinPalette(gfx) == nullptr) {
+        sSkinNoPalette++;
+        return false;
+    }
     if (e.state == BakeState::Baked) {
         Replay(gfx, e);
         return true;
@@ -1084,7 +1193,8 @@ void StaticBakeCaptureFlush(Interpreter* gfx) {
     e->staging.insert(e->staging.end(), gfx->mBufVbo, gfx->mBufVbo + gfx->mBufVboLen);
     e->totalTris += gfx->mBufVboNumTris;
     // The triangles that sway (#209 W1): a corner's w (its fourth float) carries its wind code.
-    for (size_t t = 0; t < gfx->mBufVboNumTris; t++) {
+    // (A skinned list's w carries a slot there instead, sturdy-bassoon#331: nothing of it sways or fades.)
+    for (size_t t = 0; t < (e->skinned ? 0 : gfx->mBufVboNumTris); t++) {
         const float* tri = gfx->mBufVbo + t * 3 * floatsPerVertex;
         if (RecordedWeighted(tri[3]) || RecordedWeighted(tri[floatsPerVertex + 3]) ||
             RecordedWeighted(tri[2 * floatsPerVertex + 3])) {
@@ -1166,7 +1276,11 @@ void StaticBakeOnOpcode(Interpreter* gfx, int8_t opcode, uintptr_t w1) {
                             : op == kOpSetTImg ? "texture image reached through a segment"
                                                : "vertices reached through a segment");
     }
-    if (!sOpcodeAllowed[op]) {
+    // A skinned list's matrix loads (sturdy-bassoon#331): GfxSpMatrix keeps the slot and loads nothing.
+    constexpr uint8_t kOpMtx = 0xda;    // G_MTX
+    constexpr uint8_t kOpPopMtx = 0xd8; // G_POPMTX
+    const bool skinMatrix = gStaticBakeSkinRecording && (op == kOpMtx || op == kOpPopMtx);
+    if (!sOpcodeAllowed[op] && !skinMatrix) {
         // A flip head (sturdy-bassoon#204 C4b) picks its pose per rendered frame: recorded, it would freeze
         // whichever pose was current. Named, so `staticbake list` says which refusal it was.
         constexpr uint8_t kOpFlipBook = 0x4c; // G_FLIPBOOK
@@ -1179,6 +1293,7 @@ void StaticBakeOnOpcode(Interpreter* gfx, int8_t opcode, uintptr_t w1) {
         gfx->mBufVboLen = 0;
         gfx->mBufVboNumTris = 0;
         gStaticBakeRecording = false;
+        gStaticBakeSkinRecording = false;
         memcpy(gfx->mRsp->MP_matrix, sSavedMpMatrix, sizeof(sSavedMpMatrix));
         if (sRecording != nullptr) {
             SPDLOG_WARN("[staticbake] display list {} rejected at opcode {:#04x}", sRecordingKey, (uint8_t)opcode);
@@ -1440,12 +1555,21 @@ bool StaticBakeTextureScrollOffset(const void* imageData, int tile, float out[2]
 namespace Fast {
 
 bool gStaticBakeRecording = false;
+bool gStaticBakeSkinRecording = false;
+uint16_t gStaticBakeSkinSlot = 0;
 bool gStaticBakeScrollsBound = false;
 bool gStaticBakeWindOn = false;
 uint32_t gStaticBakeWindGeneration = 0;
 bool gStaticBakeWobbleOn = false;
 
 void StaticBakeSetEnabled(bool) {
+}
+void StaticBakeRegisterSkinned(const void*) {
+}
+void StaticBakeForgetSkinned() {
+}
+StaticBakeSkinStats StaticBakeGetSkinStats() {
+    return {};
 }
 bool StaticBakeIsEnabled() {
     return false;
