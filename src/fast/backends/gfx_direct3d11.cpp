@@ -1149,6 +1149,10 @@ static bool StaticBakePatchSource(std::string& src, bool hasFog, uint8_t shadeMa
               "    float4 uSkinPrev[" +
               slots +
               "];\n"
+              "};\n"
+              "cbuffer StaticBakeSkinNowCB : register(b" +
+              std::to_string(STATIC_BAKE_SKIN_CB_SLOT + 1) +
+              ") {\n"
               "    float4 uSkinNow[" +
               slots +
               "];\n"
@@ -1671,8 +1675,9 @@ void GfxRenderingAPIDX11::DrawStaticTriangles(const StaticBakeDraw& draw, const 
     if (variant == nullptr) {
         return;
     }
-    // The palette (sturdy-bassoon#331), sent once for the draws of one SetStaticBakeSkin: the base and t, then the
-    // two poses' rows, each written only as far as the list has slots.
+    // The palette (sturdy-bassoon#331), sent once for the draws of one SetStaticBakeSkin: the base, t and the
+    // previous pose's rows in one buffer and this tick's in the next, each pose written only as far as the list
+    // has slots.
     if (skinned) {
         constexpr UINT kPoseBytes = 3 * STATIC_BAKE_SKIN_MAX_SLOTS * 4 * sizeof(float);
         constexpr UINT kHeadBytes = 16 * sizeof(float) + 4 * sizeof(float);
@@ -1680,10 +1685,15 @@ void GfxRenderingAPIDX11::DrawStaticTriangles(const StaticBakeDraw& draw, const 
             D3D11_BUFFER_DESC desc;
             ZeroMemory(&desc, sizeof(desc));
             desc.Usage = D3D11_USAGE_DYNAMIC;
-            desc.ByteWidth = kHeadBytes + 2 * kPoseBytes;
+            desc.ByteWidth = kHeadBytes + kPoseBytes;
             desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
             desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
             if (FAILED(mDevice->CreateBuffer(&desc, nullptr, mStaticSkinCb.GetAddressOf()))) {
+                return;
+            }
+            desc.ByteWidth = kPoseBytes;
+            if (FAILED(mDevice->CreateBuffer(&desc, nullptr, mStaticSkinNowCb.GetAddressOf()))) {
+                mStaticSkinCb.Reset();
                 return;
             }
         }
@@ -1702,11 +1712,17 @@ void GfxRenderingAPIDX11::DrawStaticTriangles(const StaticBakeDraw& draw, const 
             memcpy(at, mStaticSkin->base, 16 * sizeof(float));
             memcpy(at + 16 * sizeof(float), tRow, sizeof(tRow));
             memcpy(at + kHeadBytes, mStaticSkin->prev, poseBytes);
-            memcpy(at + kHeadBytes + kPoseBytes, mStaticSkin->now, poseBytes);
             mContext->Unmap(mStaticSkinCb.Get(), 0);
+            ZeroMemory(&ms, sizeof(ms));
+            if (FAILED(mContext->Map(mStaticSkinNowCb.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) {
+                return;
+            }
+            memcpy(ms.pData, mStaticSkin->now, poseBytes);
+            mContext->Unmap(mStaticSkinNowCb.Get(), 0);
             mStaticSkinUploaded = true;
         }
-        mContext->VSSetConstantBuffers(STATIC_BAKE_SKIN_CB_SLOT, 1, mStaticSkinCb.GetAddressOf());
+        ID3D11Buffer* const skinCbs[2] = { mStaticSkinCb.Get(), mStaticSkinNowCb.Get() };
+        mContext->VSSetConstantBuffers(STATIC_BAKE_SKIN_CB_SLOT, 2, skinCbs);
     }
 
     ApplyDepthAndRasterState();

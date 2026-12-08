@@ -207,7 +207,8 @@ struct StaticBakeDraw {
 //     lerp(prev[slot], now[slot], t) * base
 // as Interpreter::PaletteMatrix does, and transforms, lights and fogs the vertex under it. The uniforms' mvp is
 // then the projection alone and its light directions are the lights' own (dir / 127), not CalculateNormalDir's.
-constexpr int STATIC_BAKE_SKIN_MAX_SLOTS = 512; // 2 x 3 x 512 float4 registers of a constant buffer's 4096
+// A pose is 3 float4 registers a slot and a constant buffer holds 4096, so each pose has a buffer of its own.
+constexpr int STATIC_BAKE_SKIN_MAX_SLOTS = 1024;
 struct StaticBakeSkin {
     float base[4][4];  // MtxPalette's base
     float t;           // 0 = prev, 1 = now

@@ -64,7 +64,8 @@ constexpr uint32_t STATIC_BAKE_CB_SLOT = 3;
 // The baked draws' second vertex-stage buffer, StaticBakeAnimUniforms (sturdy-bassoon#187 A1): the
 // next register, so one VSSetConstantBuffers call binds both.
 constexpr uint32_t STATIC_BAKE_ANIM_CB_SLOT = STATIC_BAKE_CB_SLOT + 1;
-// A skinned list's palette (sturdy-bassoon#331): StaticBakeSkinCB, vertex stage only.
+// A skinned list's palette (sturdy-bassoon#331), vertex stage only: StaticBakeSkinCB (the base, t and the
+// previous pose) and, in the slot after it, StaticBakeSkinNowCB (this tick's pose).
 constexpr uint32_t STATIC_BAKE_SKIN_CB_SLOT = STATIC_BAKE_CB_SLOT + 2;
 
 struct Coord {
@@ -306,6 +307,7 @@ class GfxRenderingAPIDX11 final : public GfxRenderingAPI {
     // The palette the next baked draws read (SetStaticBakeSkin), its buffer, and whether the buffer holds it.
     const StaticBakeSkin* mStaticSkin = nullptr;
     Microsoft::WRL::ComPtr<ID3D11Buffer> mStaticSkinCb;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> mStaticSkinNowCb;
     bool mStaticSkinUploaded = false;
     // Persistent vertex buffers for baked meshes. Index 0 is never handed out (0 means failure).
     std::vector<Microsoft::WRL::ComPtr<ID3D11Buffer>> mStaticBuffers;
