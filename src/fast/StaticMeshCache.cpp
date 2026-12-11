@@ -18,6 +18,7 @@ namespace Fast {
 bool gStaticBakeRecording = false;
 bool gStaticBakeSkinRecording = false;
 uint16_t gStaticBakeSkinSlot = 0;
+uint16_t gStaticBakeSkinMaxSlot = 0;
 bool gStaticBakeScrollsBound = false;
 bool gStaticBakeWindOn = StaticBakeWind{}.amplitude != 0.0f;
 uint32_t gStaticBakeWindGeneration = 0;
@@ -97,6 +98,7 @@ struct Entry {
     uint64_t wobbleDepths = 0;
     const char* rejectReason = nullptr; // a literal, set wherever state becomes Rejected
     bool skinned = false;               // sturdy-bassoon#331: StaticBakeRegisterSkinned
+    uint32_t skinSlots = 0;             // sturdy-bassoon#335: the slots its recording loaded (highest + 1)
 };
 
 void Reject(Entry& e, const char* reason) {
@@ -120,22 +122,94 @@ size_t sRecordDepth = 0;
 float sSavedMpMatrix[4][4];
 bool sRecordAborted = false;
 const char* sAbortReason = nullptr;
-// sturdy-bassoon#331: the palette a skinned replay reads, kept for the backend until the next one.
+// sturdy-bassoon#335: what a skinned replay hands the backend, kept until the next one.
 StaticBakeSkin sSkin = {};
 uint64_t sSkinReplays = 0;
 uint64_t sSkinNoPalette = 0;
+uint64_t sSkinShortPalette = 0;
+uint64_t sSkinLights = 0;
+uint64_t sSkinUploadFailed = 0;
+uint64_t sSkinUploads = 0;
 
-// The frame's palette for the matrices segment 0x0D points at, or null: none this frame, or too long for the
-// backend's buffer.
-const MtxPalette* SkinPalette(Interpreter* gfx) {
-    const void* seg = (const void*)gfx->mSegmentPointers[STATIC_BAKE_SKIN_SEGMENT];
-    for (size_t i = 0; i < gfx->mMtxPaletteCount; i++) {
-        const MtxPalette& p = gfx->mMtxPalettes[i];
-        if (p.dest == seg) {
-            return p.count <= (uint32_t)STATIC_BAKE_SKIN_MAX_SLOTS ? &p : nullptr;
+// The poses uploaded last (sturdy-bassoon#335): the set they belong to, and each palette's rows in them, index for
+// index with the interpreter's mMtxPalettes. A palette whose prev is its now (nothing to blend from) is sent once.
+uint64_t sSkinSetId = 0;
+size_t sSkinSetCount = 0;
+bool sSkinSetOk = false;
+std::vector<std::pair<uint32_t, uint32_t>> sSkinRows; // prevRow, nowRow
+std::vector<float> sSkinStaging;
+
+// The frame's palette for the matrices segment 0x0D points at, by its index in mMtxPalettes, or -1: none this frame,
+// or more slots than the recorder can name. Sorted by dest (FrameInterpolation_Palettes), so a binary search.
+int SkinPalette(Interpreter* gfx) {
+    const uintptr_t seg = gfx->mSegmentPointers[STATIC_BAKE_SKIN_SEGMENT];
+    size_t lo = 0;
+    size_t hi = gfx->mMtxPaletteCount;
+    while (lo < hi) {
+        const size_t mid = (lo + hi) / 2;
+        if ((uintptr_t)gfx->mMtxPalettes[mid].dest < seg) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
         }
     }
-    return nullptr;
+    if (lo == gfx->mMtxPaletteCount || (uintptr_t)gfx->mMtxPalettes[lo].dest != seg ||
+        gfx->mMtxPalettes[lo].count > (uint32_t)STATIC_BAKE_SKIN_MAX_SLOTS) {
+        return -1;
+    }
+    return (int)lo;
+}
+
+// Every palette's poses, sent once a set: the first skinned replay of a set's first frame pays for all of them.
+// False when they could not be sent; that frame's skinned lists are then interpreted.
+bool SkinUpload(Interpreter* gfx) {
+    // The same set is the same palettes in the same order, frame after frame; the count is the cheap check that it
+    // is, and a set that disagrees is sent again rather than indexed wrong.
+    if (gfx->mMtxPaletteSetId != 0 && gfx->mMtxPaletteSetId == sSkinSetId &&
+        gfx->mMtxPaletteCount == sSkinSetCount) {
+        return sSkinSetOk;
+    }
+    sSkinSetId = gfx->mMtxPaletteSetId;
+    sSkinSetCount = gfx->mMtxPaletteCount;
+    sSkinRows.resize(gfx->mMtxPaletteCount);
+    sSkinStaging.clear();
+    for (size_t i = 0; i < gfx->mMtxPaletteCount; i++) {
+        const MtxPalette& p = gfx->mMtxPalettes[i];
+        const size_t floats = (size_t)p.count * 12;
+        const uint32_t nowRow = (uint32_t)(sSkinStaging.size() / 4);
+        sSkinStaging.insert(sSkinStaging.end(), p.now, p.now + floats);
+        uint32_t prevRow = nowRow;
+        if (p.prev != p.now) {
+            prevRow = (uint32_t)(sSkinStaging.size() / 4);
+            sSkinStaging.insert(sSkinStaging.end(), p.prev, p.prev + floats);
+        }
+        sSkinRows[i] = { prevRow, nowRow };
+    }
+    sSkinSetOk = gfx->mRapi->UploadStaticBakeSkinPoses(sSkinStaging.data(), sSkinStaging.size() / 4);
+    if (sSkinSetOk) {
+        sSkinUploads++;
+    }
+    return sSkinSetOk;
+}
+
+// Whether a skinned entry can draw this frame, and its palette's index: a palette for the segment, at least as long
+// as the list's recording loaded (a shorter one would read the next NPC's rows), and the poses on the GPU. Counted by
+// reason when not, for `rsnpc skin`.
+bool SkinReady(Interpreter* gfx, const Entry& e, int* index) {
+    *index = SkinPalette(gfx);
+    if (*index < 0) {
+        sSkinNoPalette++;
+        return false;
+    }
+    if (gfx->mMtxPalettes[*index].count < e.skinSlots) {
+        sSkinShortPalette++;
+        return false;
+    }
+    if (!SkinUpload(gfx)) {
+        sSkinUploadFailed++;
+        return false;
+    }
+    return true;
 }
 // The cull mode and shade-input mask the triangles now in the interpreter's staging buffer were
 // emitted under. 0xFF until the first triangle of a recording, so that first triangle always opens
@@ -391,6 +465,7 @@ void BeginRecording(Interpreter* gfx, const void* key, Entry& e) {
     gStaticBakeRecording = true;
     gStaticBakeSkinRecording = e.skinned;
     gStaticBakeSkinSlot = 0;
+    gStaticBakeSkinMaxSlot = 0;
 }
 
 // The RSP counts the ambient light among its lights, last.
@@ -427,10 +502,11 @@ void Replay(Interpreter* gfx, Entry& e) {
         gfx->mRdp->viewport_or_scissor_changed = false;
     }
 
-    // A skinned list (sturdy-bassoon#331): the frame's palette, or nothing drawn. StaticBakeIntercept has already
-    // found one; this is the same lookup, so only a recording's own replay could miss.
-    const MtxPalette* palette = e.skinned ? SkinPalette(gfx) : nullptr;
-    if (e.skinned && palette == nullptr) {
+    // A skinned list (sturdy-bassoon#335): the frame's palette and its poses on the GPU, or nothing drawn.
+    // StaticBakeIntercept has already checked both; this is the same lookup, so only a recording's own replay
+    // could miss.
+    int paletteIndex = -1;
+    if (e.skinned && !SkinReady(gfx, e, &paletteIndex)) {
         return;
     }
 
@@ -500,11 +576,11 @@ void Replay(Interpreter* gfx, Entry& e) {
         }
     }
     if (e.skinned) {
-        memcpy(sSkin.base, palette->base, sizeof(sSkin.base));
-        sSkin.t = palette->t;
-        sSkin.count = palette->count;
-        sSkin.prev = palette->prev;
-        sSkin.now = palette->now;
+        const MtxPalette& palette = gfx->mMtxPalettes[paletteIndex];
+        memcpy(sSkin.base, palette.base, sizeof(sSkin.base));
+        sSkin.t = palette.t;
+        sSkin.prevRow = sSkinRows[paletteIndex].first;
+        sSkin.nowRow = sSkinRows[paletteIndex].second;
         gfx->mRapi->SetStaticBakeSkin(&sSkin);
         sSkinReplays++;
     }
@@ -683,6 +759,9 @@ void FinishRecording(Interpreter* gfx) {
     memcpy(gfx->mRsp->MP_matrix, sSavedMpMatrix, sizeof(sSavedMpMatrix));
 
     Entry* e = sRecording;
+    if (e != nullptr && e->skinned) {
+        e->skinSlots = (uint32_t)gStaticBakeSkinMaxSlot + 1;
+    }
     const void* key = sRecordingKey;
     if (e == nullptr) {
         sRecordingKey = nullptr;
@@ -859,6 +938,10 @@ StaticBakeSkinStats StaticBakeGetSkinStats() {
     }
     st.replays = sSkinReplays;
     st.noPalette = sSkinNoPalette;
+    st.shortPalette = sSkinShortPalette;
+    st.lights = sSkinLights;
+    st.uploadFailed = sSkinUploadFailed;
+    st.uploads = sSkinUploads;
     return st;
 }
 
@@ -1136,11 +1219,13 @@ bool StaticBakeIntercept(Interpreter* gfx, void* displayList) {
     }
     // Checked before recording as well as before replaying, because a recording ends by replaying.
     if (!LightsFitReplay(gfx)) {
+        sSkinLights += e.skinned ? 1 : 0;
         return false;
     }
-    // A skinned list needs the frame's palette, to record as well as to replay (sturdy-bassoon#331).
-    if (e.skinned && SkinPalette(gfx) == nullptr) {
-        sSkinNoPalette++;
+    // A skinned list needs the frame's palette and its poses on the GPU, to record as well as to replay
+    // (sturdy-bassoon#335). A frame without is interpreted, from the tick's own matrices.
+    int paletteIndex = -1;
+    if (e.skinned && !SkinReady(gfx, e, &paletteIndex)) {
         return false;
     }
     if (e.state == BakeState::Baked) {
@@ -1557,6 +1642,7 @@ namespace Fast {
 bool gStaticBakeRecording = false;
 bool gStaticBakeSkinRecording = false;
 uint16_t gStaticBakeSkinSlot = 0;
+uint16_t gStaticBakeSkinMaxSlot = 0;
 bool gStaticBakeScrollsBound = false;
 bool gStaticBakeWindOn = false;
 uint32_t gStaticBakeWindGeneration = 0;

@@ -658,6 +658,9 @@ class Interpreter {
     // The palettes are for skinned replays alone (StaticMeshCache.h): a matrix load reads the display list's own
     // matrix. The host sets it on a tick's last frame, whose matrices are the tick's.
     bool mMtxPalettesSkinOnly = false;
+    // Which set of poses mMtxPalettes points into (sturdy-bassoon#335): the same id for every frame whose palettes read
+    // the same recorded poses, so a skinned replay uploads them once a set, not once a frame. 0: none.
+    uint64_t mMtxPaletteSetId = 0;
 
   private:
     bool PaletteMatrix(const int32_t* addr, float matrix[4][4]) const;

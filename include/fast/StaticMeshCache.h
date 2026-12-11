@@ -88,11 +88,13 @@ bool StaticBakeSortsByMaterial();
 // when it is switched on.
 void StaticBakeRegister(const void* displayList);
 
-// A SKINNED list (sturdy-bassoon#331 option 1, a spike): a display list that loads one matrix a slot from segment
-// 0x0D and draws under it, as an RS NPC's limb list does. Its record pass keeps each vertex in its slot's own
-// space with the slot in the recorded w, and its replay hands the backend the frame's MtxPalette for that segment
-// (Interpreter::mMtxPalettes), so the vertex stage does the blend, the transform, the lighting and the fog. A
-// frame with no palette for the segment is interpreted. StaticBakeForgetSkinned drops every such registration.
+// A SKINNED list (sturdy-bassoon#335; the ADR "limb NPCs are skinned on the GPU", 2026-12-10): a display list that
+// loads one matrix a slot from segment 0x0D and draws under it, as an RS NPC's limb list does. Its record pass keeps
+// each vertex in its slot's own space with the slot in the recorded w, and its replay hands the backend the frame's
+// MtxPalette for that segment (Interpreter::mMtxPalettes), so the vertex stage does the blend, the transform, the
+// lighting and the fog. The poses of every palette go to the GPU once a set (Interpreter::mMtxPaletteSetId: about
+// twice a tick), and a draw sends only its base, t and rows. A frame with no palette for the segment is interpreted.
+// StaticBakeForgetSkinned drops every such registration.
 void StaticBakeRegisterSkinned(const void* displayList);
 void StaticBakeForgetSkinned();
 // Skinned lists registered and baked, and since launch: replays, and intercepts that found no palette.
@@ -101,7 +103,11 @@ struct StaticBakeSkinStats {
     uint32_t baked = 0;
     uint32_t rejected = 0;
     uint64_t replays = 0;
-    uint64_t noPalette = 0;
+    uint64_t noPalette = 0;   // frames a skinned list was interpreted for want of a palette (20 fps, out of order)
+    uint64_t shortPalette = 0; // ... because the palette has fewer slots than the list loads
+    uint64_t lights = 0;       // ... because the frame has more lights than the replay carries
+    uint64_t uploadFailed = 0; // ... because the poses could not be sent
+    uint64_t uploads = 0;      // pose sets sent to the GPU: once a palette set, so about two a tick
     const char* rejectReason = nullptr; // one rejected list's reason
 };
 StaticBakeSkinStats StaticBakeGetSkinStats();
@@ -464,6 +470,8 @@ extern bool gStaticBakeRecording;
 // changes no matrix, and each vertex loaded carries the slot into the recording.
 extern bool gStaticBakeSkinRecording;
 extern uint16_t gStaticBakeSkinSlot;
+// The highest slot the recording has loaded (sturdy-bassoon#335): a replay needs a palette at least that long.
+extern uint16_t gStaticBakeSkinMaxSlot;
 // The segment a skinned list's matrices come through.
 constexpr int STATIC_BAKE_SKIN_SEGMENT = 0x0D;
 

@@ -64,9 +64,10 @@ constexpr uint32_t STATIC_BAKE_CB_SLOT = 3;
 // The baked draws' second vertex-stage buffer, StaticBakeAnimUniforms (sturdy-bassoon#187 A1): the
 // next register, so one VSSetConstantBuffers call binds both.
 constexpr uint32_t STATIC_BAKE_ANIM_CB_SLOT = STATIC_BAKE_CB_SLOT + 1;
-// A skinned list's palette (sturdy-bassoon#331), vertex stage only: StaticBakeSkinCB (the base, t and the
-// previous pose) and, in the slot after it, StaticBakeSkinNowCB (this tick's pose).
+// A skinned list (sturdy-bassoon#335), vertex stage only: StaticBakeSkinCB (the base, t and the rows), and the
+// poses as a buffer of float4s in texture slot STATIC_BAKE_SKIN_POSE_SLOT, which no pixel stage reads.
 constexpr uint32_t STATIC_BAKE_SKIN_CB_SLOT = STATIC_BAKE_CB_SLOT + 2;
+constexpr uint32_t STATIC_BAKE_SKIN_POSE_SLOT = 8;
 
 struct Coord {
     int x, y;
@@ -192,6 +193,7 @@ class GfxRenderingAPIDX11 final : public GfxRenderingAPI {
     void DrawStaticTriangles(const StaticBakeDraw& draw, const StaticBakeUniforms& uniforms,
                              const StaticBakeAnimUniforms& anim) override;
     void SetStaticBakeSkin(const StaticBakeSkin* skin) override;
+    bool UploadStaticBakeSkinPoses(const float* data, size_t rows) override;
 
     PFN_D3D11_CREATE_DEVICE mDX11CreateDevice;
     Microsoft::WRL::ComPtr<ID3D11DeviceContext> mContext;
@@ -304,11 +306,15 @@ class GfxRenderingAPIDX11 final : public GfxRenderingAPI {
     // Keyed by the edge twin flag too (sturdy-bassoon#230).
     // And by the skinned flag (sturdy-bassoon#331): a skinned list's twin reads a palette.
     std::map<std::tuple<uint64_t, uint32_t, uint8_t, bool, bool>, struct ShaderProgramD3D11> mStaticShaderPool;
-    // The palette the next baked draws read (SetStaticBakeSkin), its buffer, and whether the buffer holds it.
+    // The palette the next baked draws read (SetStaticBakeSkin), its block and what the block holds; and the
+    // poses (UploadStaticBakeSkinPoses), a dynamic buffer of float4s that grows to the largest set sent.
     const StaticBakeSkin* mStaticSkin = nullptr;
     Microsoft::WRL::ComPtr<ID3D11Buffer> mStaticSkinCb;
-    Microsoft::WRL::ComPtr<ID3D11Buffer> mStaticSkinNowCb;
-    bool mStaticSkinUploaded = false;
+    StaticBakeSkin mStaticSkinCbData = {};
+    bool mStaticSkinCbValid = false;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> mStaticSkinPoses;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> mStaticSkinPosesSrv;
+    size_t mStaticSkinPoseRows = 0;
     // Persistent vertex buffers for baked meshes. Index 0 is never handed out (0 means failure).
     std::vector<Microsoft::WRL::ComPtr<ID3D11Buffer>> mStaticBuffers;
     Microsoft::WRL::ComPtr<ID3D11Buffer> mStaticBakeCb;

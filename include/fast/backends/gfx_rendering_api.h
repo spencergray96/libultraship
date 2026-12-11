@@ -201,21 +201,26 @@ struct StaticBakeDraw {
     uint32_t textures[STATIC_BAKE_TEXTURE_SLOTS];
 };
 
-// A skinned replay (sturdy-bassoon#331 option 1, a spike): the palette the draws after SetStaticBakeSkin read. A
-// recorded vertex of a skinned list carries its slot in w (lit flag + 4 x slot, where a room's vertex carries a
-// wind code), in the slot's own space; the twin's vertex stage builds the slot's matrix,
+// A skinned replay (sturdy-bassoon#335; the ADR "limb NPCs are skinned on the GPU", 2026-12-10): what the draws
+// after SetStaticBakeSkin read. A recorded vertex of a skinned list carries its slot in w (lit flag + 4 x slot,
+// where a room's vertex carries a wind code), in the slot's own space; the twin's vertex stage builds the slot's
+// matrix,
 //     lerp(prev[slot], now[slot], t) * base
 // as Interpreter::PaletteMatrix does, and transforms, lights and fogs the vertex under it. The uniforms' mvp is
 // then the projection alone and its light directions are the lights' own (dir / 127), not CalculateNormalDir's.
-// A pose is 3 float4 registers a slot and a constant buffer holds 4096, so each pose has a buffer of its own.
-constexpr int STATIC_BAKE_SKIN_MAX_SLOTS = 1024;
+//
+// THE POSES are uploaded once a palette set (UploadStaticBakeSkinPoses: every NPC's, about twice a tick), three float4
+// rows a slot, and a draw names its own by row: prev's first row and now's. Per draw only this block is sent.
+// The slot rides in w as a float, exact far past the recorder's 16-bit slot, which is the cap.
+constexpr int STATIC_BAKE_SKIN_MAX_SLOTS = 65535;
 struct StaticBakeSkin {
-    float base[4][4];  // MtxPalette's base
-    float t;           // 0 = prev, 1 = now
-    uint32_t count;    // slots, at most STATIC_BAKE_SKIN_MAX_SLOTS
-    const float* prev; // count * 12 floats, MtxPalette's layout
-    const float* now;
+    float base[4][4]; // MtxPalette's base
+    float t;          // 0 = prev, 1 = now
+    uint32_t prevRow; // the previous pose's first row in the uploaded poses
+    uint32_t nowRow;  // this tick's
+    uint32_t pad;
 };
+static_assert(sizeof(StaticBakeSkin) == 80, "StaticBakeSkinCB is five float4 registers");
 
 // A hash function used to hash a: pair<float, float>
 struct hash_pair_ff {
@@ -326,9 +331,14 @@ class GfxRenderingAPI {
                                      const StaticBakeAnimUniforms& anim) {
     }
 
-    // The palette for the baked draws that follow (sturdy-bassoon#331, StaticBakeSkin), or null for plain ones.
+    // The palette for the baked draws that follow (sturdy-bassoon#335, StaticBakeSkin), or null for plain ones.
     // The pointer is read at the next PrepareStaticShader and DrawStaticTriangles, so it outlives them.
     virtual void SetStaticBakeSkin(const StaticBakeSkin* skin) {
+    }
+    // The poses those draws index (StaticBakeSkin's rows): `rows` float4s. False when they could not be sent, and
+    // the caller draws the skinned lists interpreted.
+    virtual bool UploadStaticBakeSkinPoses(const float* data, size_t rows) {
+        return false;
     }
 
     // ---- Mipmaps for the host's own textures (sturdy-bassoon#146, fast/TextureMips.h). ----

@@ -1744,6 +1744,7 @@ void Interpreter::GfxSpMatrix(uint8_t parameters, const int32_t* addr) {
             StaticBakeAbort(this, "a skinned list loaded a matrix from outside its palette");
         } else {
             gStaticBakeSkinSlot = (uint16_t)(off / sizeof(Mtx));
+            gStaticBakeSkinMaxSlot = std::max(gStaticBakeSkinMaxSlot, gStaticBakeSkinSlot);
         }
         return;
     }

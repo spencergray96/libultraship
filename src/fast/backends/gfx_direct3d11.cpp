@@ -1134,34 +1134,35 @@ static bool StaticBakePatchSource(std::string& src, bool hasFog, uint8_t shadeMa
           "    return 1.0 - uWobble.y * d * 0.5 * (1.0 - cos(6.28318531 * (uWobble.x + p)));\n"
           "}\n\n";
 
-    // A skinned list (sturdy-bassoon#331 option 1, a spike): the palette, StaticBakeSkin member for member, and the
-    // slot's matrix as Interpreter::PaletteMatrix builds it, in its order: each of the slot's three rows blended
-    // between the two poses, the 3x4 they make times the base, every element rounded to s15.16 as a matrix load
-    // is. The slot is the code a recorded w carries, where a room's vertex carries a wind code. The four rows out
-    // are the modelview's, so a vertex is x * r0 + y * r1 + z * r2 + r3.
+    // A skinned list (sturdy-bassoon#335): the block, StaticBakeSkin member for member, the poses, and the slot's
+    // matrix as Interpreter::PaletteMatrix builds it, in its order: each of the slot's three rows blended between
+    // the two poses, the 3x4 they make times the base, every element rounded to s15.16 as a matrix load is. The slot
+    // is the code a recorded w carries, where a room's vertex carries a wind code. The four rows out are the
+    // modelview's, so a vertex is x * r0 + y * r1 + z * r2 + r3.
     if (skinned) {
-        const std::string slots = std::to_string(3 * STATIC_BAKE_SKIN_MAX_SLOTS);
         cb += "cbuffer StaticBakeSkinCB : register(b";
         cb += std::to_string(STATIC_BAKE_SKIN_CB_SLOT);
         cb += ") {\n"
               "    row_major float4x4 uSkinBase;\n"
-              "    float4 uSkinT;\n"
-              "    float4 uSkinPrev[" +
-              slots +
-              "];\n"
+              "    float uSkinT;\n"
+              "    uint uSkinPrevRow;\n"
+              "    uint uSkinNowRow;\n"
+              "    uint uSkinPad;\n"
               "};\n"
-              "cbuffer StaticBakeSkinNowCB : register(b" +
-              std::to_string(STATIC_BAKE_SKIN_CB_SLOT + 1) +
-              ") {\n"
-              "    float4 uSkinNow[" +
-              slots +
-              "];\n"
-              "};\n\n"
+              "Buffer<float4> uSkinPoses : register(t" +
+              std::to_string(STATIC_BAKE_SKIN_POSE_SLOT) +
+              ");\n\n"
               "void StaticBakeSkinRows(float w, out float3 r0, out float3 r1, out float3 r2, out float3 r3) {\n"
-              "    int s = 3 * (int)floor(w * 0.25);\n"
-              "    precise float4 l0 = uSkinPrev[s] + (uSkinNow[s] - uSkinPrev[s]) * uSkinT.x;\n"
-              "    precise float4 l1 = uSkinPrev[s + 1] + (uSkinNow[s + 1] - uSkinPrev[s + 1]) * uSkinT.x;\n"
-              "    precise float4 l2 = uSkinPrev[s + 2] + (uSkinNow[s + 2] - uSkinPrev[s + 2]) * uSkinT.x;\n"
+              "    uint s = 3 * (uint)floor(w * 0.25);\n"
+              "    float4 o0 = uSkinPoses.Load(uSkinPrevRow + s);\n"
+              "    float4 o1 = uSkinPoses.Load(uSkinPrevRow + s + 1);\n"
+              "    float4 o2 = uSkinPoses.Load(uSkinPrevRow + s + 2);\n"
+              "    float4 n0 = uSkinPoses.Load(uSkinNowRow + s);\n"
+              "    float4 n1 = uSkinPoses.Load(uSkinNowRow + s + 1);\n"
+              "    float4 n2 = uSkinPoses.Load(uSkinNowRow + s + 2);\n"
+              "    precise float4 l0 = o0 + (n0 - o0) * uSkinT;\n"
+              "    precise float4 l1 = o1 + (n1 - o1) * uSkinT;\n"
+              "    precise float4 l2 = o2 + (n2 - o2) * uSkinT;\n"
               "    float3 b0 = uSkinBase[0].xyz;\n"
               "    float3 b1 = uSkinBase[1].xyz;\n"
               "    float3 b2 = uSkinBase[2].xyz;\n"
@@ -1497,7 +1498,47 @@ bool GfxRenderingAPIDX11::PrepareStaticShader(struct ShaderProgram* prg, uint8_t
 
 void GfxRenderingAPIDX11::SetStaticBakeSkin(const StaticBakeSkin* skin) {
     mStaticSkin = skin;
-    mStaticSkinUploaded = false;
+}
+
+// The poses (sturdy-bassoon#335): once a palette set, every NPC's in one dynamic buffer the vertex stage reads by row.
+// It grows to the largest set sent, by half again, so a scene filling up does not recreate it every tick.
+bool GfxRenderingAPIDX11::UploadStaticBakeSkinPoses(const float* data, size_t rows) {
+    if (rows == 0) {
+        return true;
+    }
+    if (rows > mStaticSkinPoseRows) {
+        const size_t want = rows + rows / 2;
+        D3D11_BUFFER_DESC desc;
+        ZeroMemory(&desc, sizeof(desc));
+        desc.Usage = D3D11_USAGE_DYNAMIC;
+        desc.ByteWidth = (UINT)(want * 4 * sizeof(float));
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        Microsoft::WRL::ComPtr<ID3D11Buffer> buffer;
+        Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> srv;
+        D3D11_SHADER_RESOURCE_VIEW_DESC view;
+        ZeroMemory(&view, sizeof(view));
+        view.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+        view.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+        view.Buffer.FirstElement = 0;
+        view.Buffer.NumElements = (UINT)want;
+        if (FAILED(mDevice->CreateBuffer(&desc, nullptr, buffer.GetAddressOf())) ||
+            FAILED(mDevice->CreateShaderResourceView(buffer.Get(), &view, srv.GetAddressOf()))) {
+            SPDLOG_ERROR("[staticbake] could not create the skinned poses' buffer ({} rows)", want);
+            return false;
+        }
+        mStaticSkinPoses = buffer;
+        mStaticSkinPosesSrv = srv;
+        mStaticSkinPoseRows = want;
+    }
+    D3D11_MAPPED_SUBRESOURCE ms;
+    ZeroMemory(&ms, sizeof(ms));
+    if (FAILED(mContext->Map(mStaticSkinPoses.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) {
+        return false;
+    }
+    memcpy(ms.pData, data, rows * 4 * sizeof(float));
+    mContext->Unmap(mStaticSkinPoses.Get(), 0);
+    return true;
 }
 
 uint8_t GfxRenderingAPIDX11::GetShaderNumFloats(struct ShaderProgram* prg) {
@@ -1675,54 +1716,15 @@ void GfxRenderingAPIDX11::DrawStaticTriangles(const StaticBakeDraw& draw, const 
     if (variant == nullptr) {
         return;
     }
-    // The palette (sturdy-bassoon#331), sent once for the draws of one SetStaticBakeSkin: the base, t and the
-    // previous pose's rows in one buffer and this tick's in the next, each pose written only as far as the list
-    // has slots.
+    // A skinned draw (sturdy-bassoon#335): its block, re-sent only when it changes (once an NPC a frame), and the poses.
     if (skinned) {
-        constexpr UINT kPoseBytes = 3 * STATIC_BAKE_SKIN_MAX_SLOTS * 4 * sizeof(float);
-        constexpr UINT kHeadBytes = 16 * sizeof(float) + 4 * sizeof(float);
-        if (!mStaticSkinCb) {
-            D3D11_BUFFER_DESC desc;
-            ZeroMemory(&desc, sizeof(desc));
-            desc.Usage = D3D11_USAGE_DYNAMIC;
-            desc.ByteWidth = kHeadBytes + kPoseBytes;
-            desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-            desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-            if (FAILED(mDevice->CreateBuffer(&desc, nullptr, mStaticSkinCb.GetAddressOf()))) {
-                return;
-            }
-            desc.ByteWidth = kPoseBytes;
-            if (FAILED(mDevice->CreateBuffer(&desc, nullptr, mStaticSkinNowCb.GetAddressOf()))) {
-                mStaticSkinCb.Reset();
-                return;
-            }
+        if (!mStaticSkinPosesSrv ||
+            !UploadStaticBakeCb(mStaticSkinCb, &mStaticSkinCbData, mStaticSkinCbValid, mStaticSkin,
+                                sizeof(StaticBakeSkin))) {
+            return;
         }
-        if (!mStaticSkinUploaded) {
-            if (mStaticSkin->count > (uint32_t)STATIC_BAKE_SKIN_MAX_SLOTS) {
-                return;
-            }
-            D3D11_MAPPED_SUBRESOURCE ms;
-            ZeroMemory(&ms, sizeof(ms));
-            if (FAILED(mContext->Map(mStaticSkinCb.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) {
-                return;
-            }
-            uint8_t* at = (uint8_t*)ms.pData;
-            const float tRow[4] = { mStaticSkin->t, 0.0f, 0.0f, 0.0f };
-            const size_t poseBytes = (size_t)mStaticSkin->count * 12 * sizeof(float);
-            memcpy(at, mStaticSkin->base, 16 * sizeof(float));
-            memcpy(at + 16 * sizeof(float), tRow, sizeof(tRow));
-            memcpy(at + kHeadBytes, mStaticSkin->prev, poseBytes);
-            mContext->Unmap(mStaticSkinCb.Get(), 0);
-            ZeroMemory(&ms, sizeof(ms));
-            if (FAILED(mContext->Map(mStaticSkinNowCb.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) {
-                return;
-            }
-            memcpy(ms.pData, mStaticSkin->now, poseBytes);
-            mContext->Unmap(mStaticSkinNowCb.Get(), 0);
-            mStaticSkinUploaded = true;
-        }
-        ID3D11Buffer* const skinCbs[2] = { mStaticSkinCb.Get(), mStaticSkinNowCb.Get() };
-        mContext->VSSetConstantBuffers(STATIC_BAKE_SKIN_CB_SLOT, 2, skinCbs);
+        mContext->VSSetConstantBuffers(STATIC_BAKE_SKIN_CB_SLOT, 1, mStaticSkinCb.GetAddressOf());
+        mContext->VSSetShaderResources(STATIC_BAKE_SKIN_POSE_SLOT, 1, mStaticSkinPosesSrv.GetAddressOf());
     }
 
     ApplyDepthAndRasterState();
