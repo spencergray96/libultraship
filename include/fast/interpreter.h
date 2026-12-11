@@ -482,6 +482,9 @@ class Interpreter {
     void ShaderCacheClear();
     void TextureCacheClear();
     std::shared_ptr<Ship::IResource> ResolveResourceCached(const char* path);
+    // sturdy-bassoon#330: G_SETTIMG_OTR_HASH's texture and its path, memoized by the hash beside the path memo
+    // above, on the same switch and cleared with it. Null for a hash that names nothing.
+    std::shared_ptr<Ship::IResource> ResolveHashCached(uint64_t hash, const char** path);
     bool TextureCacheLookup(int i, const TextureCacheKey& key);
     void TextureCacheDelete(const uint8_t* origAddr);
     void ImportTextureRgba16(int tile, bool importReplacement);
@@ -579,6 +582,11 @@ class Interpreter {
         std::shared_ptr<Ship::IResource> Resource;
     };
     std::unordered_map<const void*, ResolvedResource> mResolvedResourceCache;
+    struct ResolvedHash {
+        const char* Path; // the archive manager's own string, which lives as long as the archives
+        std::shared_ptr<Ship::IResource> Resource;
+    };
+    std::unordered_map<uint64_t, ResolvedHash> mResolvedHashCache; // sturdy-bassoon#330
     bool mResolvedResourceCacheEnabled = false;
     uint64_t mResolvedResourceCacheRepaths = 0;
     std::map<ColorCombinerKey, ColorCombiner> mColorCombinerPool; // color_combiner_pool;

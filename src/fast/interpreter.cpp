@@ -18,6 +18,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+#include <bit>
 #include <list>
 #include <stack>
 #include <chrono>
@@ -526,6 +527,7 @@ void Interpreter::SetResolvedResourceCacheEnabled(bool enabled) {
     mResolvedResourceCacheEnabled = enabled;
     if (!enabled) {
         mResolvedResourceCache.clear();
+        mResolvedHashCache.clear();
     }
 }
 
@@ -535,6 +537,29 @@ bool Interpreter::IsResolvedResourceCacheEnabled() const {
 
 uint64_t Interpreter::GetResolvedResourceCacheRepaths() const {
     return mResolvedResourceCacheRepaths;
+}
+
+// sturdy-bassoon#330: a hash names one archive path for as long as the archives are mounted, so the hash alone is
+// the key, and nothing needs the check the path memo makes. Like it, only a hit is kept, and it is emptied when the
+// textures are (gfx_texture_cache_clear: an alt-asset toggle), so a resource the toggle replaces is not served stale.
+std::shared_ptr<Ship::IResource> Interpreter::ResolveHashCached(uint64_t hash, const char** path) {
+    auto resourceManager = Ship::Context::GetRawInstance()->GetResourceManager();
+    if (mResolvedResourceCacheEnabled) {
+        auto it = mResolvedHashCache.find(hash);
+        if (it != mResolvedHashCache.end()) {
+            *path = it->second.Path;
+            return it->second.Resource;
+        }
+    }
+    *path = resourceManager->GetArchiveManager()->HashToCString(hash);
+    if (*path == nullptr) {
+        return nullptr;
+    }
+    auto res = resourceManager->LoadResourceProcess(*path);
+    if (res != nullptr && mResolvedResourceCacheEnabled) {
+        mResolvedHashCache[hash] = { *path, res };
+    }
+    return res;
 }
 
 // Texture binds resolve the same paths every frame; skip the resource
@@ -576,6 +601,7 @@ void Interpreter::TextureCacheClear() {
     mTextureCache.map.clear();
     mTextureCache.lru.clear();
     mResolvedResourceCache.clear();
+    mResolvedHashCache.clear();
     // Pre-allocate buckets so the map never rehashes during normal operation.
     // Rehashing invalidates all iterators, including those stored in LRU entries.
     mTextureCache.map.reserve(TEXTURE_CACHE_MAX_SIZE);
@@ -4344,11 +4370,57 @@ struct ArchivePathEntry {
 
 } // namespace
 
+// The table (sturdy-bassoon#330): open addressing on the pointer, so a hit is one multiply and, all but always, one
+// slot, where a std::unordered_map hashed the pointer's bytes and walked a node list. The line-up looks up about 1.3
+// million paths a second, nearly all of them hits. Entries live in a vector the slots index, so a returned entry is
+// good until the next lookup (which may add one and move them), as every caller uses it.
+namespace {
+struct ArchivePathTable {
+    std::vector<uint32_t> slots; // 0 empty, else entry index + 1
+    std::vector<const char*> keys;
+    std::vector<ArchivePathEntry> entries;
+    uint32_t shift = 64;
+    size_t Slot(const char* key) const {
+        return (size_t)(((uint64_t)(uintptr_t)key * 0x9E3779B97F4A7C15ull) >> shift);
+    }
+    ArchivePathEntry* Find(const char* key, size_t* free) {
+        if (slots.empty()) {
+            *free = SIZE_MAX;
+            return nullptr;
+        }
+        const size_t mask = slots.size() - 1;
+        for (size_t i = Slot(key);; i = (i + 1) & mask) {
+            const uint32_t s = slots[i];
+            if (s == 0) {
+                *free = i;
+                return nullptr;
+            }
+            if (keys[s - 1] == key) {
+                return &entries[s - 1];
+            }
+        }
+    }
+    void Rebuild(size_t count) {
+        slots.assign(count, 0);
+        shift = 64 - (uint32_t)std::countr_zero(count);
+        const size_t mask = count - 1;
+        for (size_t e = 0; e < keys.size(); e++) {
+            size_t i = Slot(keys[e]);
+            while (slots[i] != 0) {
+                i = (i + 1) & mask;
+            }
+            slots[i] = (uint32_t)(e + 1);
+        }
+    }
+};
+} // namespace
+
 static const ArchivePathEntry* ResolveArchivePath(const char* path) {
-    static std::unordered_map<const char*, ArchivePathEntry> sCache;
-    auto hit = sCache.find(path);
-    if (hit != sCache.end() && !hit->second.resource.expired() && hit->second.path == path) {
-        return &hit->second;
+    static ArchivePathTable sCache;
+    size_t free = SIZE_MAX;
+    ArchivePathEntry* hit = sCache.Find(path, &free);
+    if (hit != nullptr && !hit->resource.expired() && hit->path == path) {
+        return hit;
     }
     auto resourceManager = Ship::Context::GetRawInstance()->GetResourceManager();
     std::shared_ptr<Ship::IResource> resource = resourceManager->LoadResource(path);
@@ -4356,14 +4428,24 @@ static const ArchivePathEntry* ResolveArchivePath(const char* path) {
     if (data == nullptr) {
         return nullptr;
     }
-    if (sCache.size() > 65536) {
-        sCache.clear(); // a backstop on growth across many scenes, not a working limit
-    }
     const bool archiveFlags =
         resource->GetInitData() != nullptr && resource->GetInitData()->Format == RESOURCE_FORMAT_XML;
-    ArchivePathEntry& e = sCache[path];
-    e = { path, resource, data, archiveFlags };
-    return &e;
+    if (hit != nullptr) {
+        *hit = { path, resource, data, archiveFlags }; // the same address again: a reused buffer or a reload
+        return hit;
+    }
+    if (sCache.entries.size() >= 65536) {
+        sCache = {}; // a backstop on growth across many scenes, not a working limit
+    }
+    // At most half full, so a probe stays short.
+    if (sCache.slots.empty() || (sCache.entries.size() + 1) * 2 > sCache.slots.size()) {
+        sCache.Rebuild(sCache.slots.empty() ? 4096 : sCache.slots.size() * 2);
+        sCache.Find(path, &free);
+    }
+    sCache.keys.push_back(path);
+    sCache.entries.push_back({ path, resource, data, archiveFlags });
+    sCache.slots[free] = (uint32_t)sCache.entries.size();
+    return &sCache.entries.back();
 }
 
 bool gfx_vtx_otr_filepath_handler_custom(F3DGfx** cmd0) {
@@ -4819,8 +4901,11 @@ bool gfx_set_timg_otr_hash_handler_custom(F3DGfx** cmd0) {
     (*cmd0)++;
     uint64_t hash = ((uint64_t)(*cmd0)->words.w0 << 32) + (uint64_t)(*cmd0)->words.w1;
 
-    const char* fileName =
-        Ship::Context::GetRawInstance()->GetResourceManager()->GetArchiveManager()->HashToCString(hash);
+    // The path and the texture, memoized by hash (sturdy-bassoon#330): looked up in full here, both were a string
+    // build, a hash and the resource manager's mutex on every bind, every rendered frame.
+    const char* fileName = nullptr;
+    std::shared_ptr<Fast::Texture> texture =
+        std::static_pointer_cast<Fast::Texture>(mInstance.lock()->ResolveHashCached(hash, &fileName));
     uint32_t texFlags = 0;
     RawTexMetadata rawTexMetadata = {};
 
@@ -4829,9 +4914,6 @@ bool gfx_set_timg_otr_hash_handler_custom(F3DGfx** cmd0) {
         return false;
     }
 
-    std::shared_ptr<Fast::Texture> texture = std::static_pointer_cast<Fast::Texture>(
-        Ship::Context::GetRawInstance()->GetResourceManager()->LoadResourceProcess(
-            Ship::Context::GetRawInstance()->GetResourceManager()->GetArchiveManager()->HashToCString(hash)));
     if (texture != nullptr) {
         texFlags = texture->Flags;
         rawTexMetadata.width = texture->Width;
