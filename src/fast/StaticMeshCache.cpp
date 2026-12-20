@@ -128,6 +128,7 @@ uint64_t sSkinReplays = 0;
 uint64_t sSkinNoPalette = 0;
 uint64_t sSkinShortPalette = 0;
 uint64_t sSkinLights = 0;
+uint64_t sFadedIntercepts = 0; // lists interpreted because a gSPFade was active (sturdy-bassoon#338)
 uint64_t sSkinUploadFailed = 0;
 uint64_t sSkinUploads = 0;
 
@@ -922,6 +923,10 @@ void StaticBakeForgetSkinned() {
     }
 }
 
+uint64_t StaticBakeGetFadedIntercepts() {
+    return sFadedIntercepts;
+}
+
 StaticBakeSkinStats StaticBakeGetSkinStats() {
     StaticBakeSkinStats st;
     for (const auto& kv : sEntries) {
@@ -1215,6 +1220,13 @@ bool StaticBakeIntercept(Interpreter* gfx, void* displayList) {
 
     Entry& e = it->second;
     if (e.state == BakeState::Rejected) {
+        return false;
+    }
+    // A fade (gSPFade, sturdy-bassoon#284) is applied per triangle in GfxSpTri1, which a replay never reaches, and a
+    // recording made under one would keep its depth-only or blended state. So a faded frame is interpreted, and
+    // records nothing (sturdy-bassoon#338: a sinking boat's lists).
+    if (gfx->mRdp->fade != 0) {
+        sFadedIntercepts++;
         return false;
     }
     // Checked before recording as well as before replaying, because a recording ends by replaying.
@@ -1653,6 +1665,9 @@ void StaticBakeSetEnabled(bool) {
 void StaticBakeRegisterSkinned(const void*) {
 }
 void StaticBakeForgetSkinned() {
+}
+uint64_t StaticBakeGetFadedIntercepts() {
+    return 0;
 }
 StaticBakeSkinStats StaticBakeGetSkinStats() {
     return {};

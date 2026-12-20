@@ -112,6 +112,10 @@ struct StaticBakeSkinStats {
 };
 StaticBakeSkinStats StaticBakeGetSkinStats();
 
+// Registered lists interpreted since launch because a gSPFade was active when they were drawn (sturdy-bassoon#338):
+// the replay does not model a fade, so a faded frame of any baked list is interpreted and records nothing.
+uint64_t StaticBakeGetFadedIntercepts();
+
 // Drop every registration and release every GPU buffer. Call on a scene change: the next scene's
 // display lists are different symbols, and nothing else would ever free the old buffers.
 void StaticBakeReset();
