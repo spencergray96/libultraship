@@ -36,8 +36,8 @@
 // change (the alt-assets toggle, a texture-filter change) invalidates one.
 //
 // Safety model: a display list is only ever considered if the host explicitly registered it
-// (compiled-in custom scenes only - vanilla display lists are never registered, so they can never
-// take this path), and any command or material feature the recorder does not understand aborts
+// (the host's own content only: custom scenes' rooms and archive lists, skinned NPCs, actors' rigid
+// models - vanilla display lists are never registered, so they can never take this path), and any command or material feature the recorder does not understand aborts
 // that display list's bake *permanently* and falls back to interpretation. Safe by construction,
 // not by analysis.
 //
@@ -82,7 +82,8 @@ void StaticBakeSetSortByMaterial(bool sort);
 bool StaticBakeSortsByMaterial();
 
 // Offer one display list for baking. Keyed by pointer, which is only sound for display lists
-// whose address is a stable C symbol for the life of the process - i.e. compiled-in scene data.
+// whose address stays the same list while registered: compiled-in scene data, or a list the host holds
+// (an archive resource it keeps loaded, a copy it never frees; sturdy-bassoon#338).
 // Registering the same pointer twice is a no-op, so this is safe to call on every room init.
 // Registration does not depend on the gate, so a room loaded while the bake is off still bakes
 // when it is switched on.
