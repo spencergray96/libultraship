@@ -6560,8 +6560,17 @@ uint16_t Interpreter::GetPixelDepth(float x, float y) {
 
     mGetPixelDepthPending.emplace(x, y);
 
+    // Frame-detail timer (PerfCounters.h): the backend call is a synchronous GPU readback, timed whole.
+    const bool detail = gPerfFrameDetail;
+    const double readbackStart = detail ? PerfCountersNowMs() : 0.0;
     std::unordered_map<std::pair<float, float>, uint16_t, hash_pair_ff> res =
         mRapi->GetPixelDepth(mRendersToFb ? mGameFb : 0, mGetPixelDepthPending);
+    if (detail) {
+        const double ms = PerfCountersNowMs() - readbackStart;
+        gPerfCounters.readbackMs += ms;
+        gPerfCounters.readbacks++;
+        gPerfCounters.readbackMaxMs = (std::max)(gPerfCounters.readbackMaxMs, ms);
+    }
     mGetPixelDepthCached.merge(res);
     mGetPixelDepthPending.clear();
 

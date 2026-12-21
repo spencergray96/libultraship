@@ -15,6 +15,7 @@
 #include "fast/backends/gfx_window_manager_api.h"
 
 #include "fast/Fast3dGui.h"
+#include "fast/PerfCounters.h"
 
 #include <fstream>
 
@@ -212,16 +213,27 @@ bool Fast3dWindow::DrawAndRunGraphicsCommands(Gfx* commands, const std::unordere
     auto gui = wnd->GetGui();
     // Setup mouse state manager
     wnd->GetMouseStateManager()->StartFrame();
+    // The frame-detail timers (PerfCounters.h): the ImGui layer and EndFrame, two clock reads each.
+    const bool detail = gPerfFrameDetail;
+    const double uiStart = detail ? PerfCountersNowMs() : 0.0;
     // Setup of the backend frames and draw initial Window and GUI menus
     gui->StartDraw();
+    double uiMs = detail ? PerfCountersNowMs() - uiStart : 0.0;
     // Setup game framebuffers to match available window space
     mInterpreter->StartFrame();
     // Execute the games gfx commands
     mInterpreter->Run(commands, mtxReplacements);
+    const double uiEndStart = detail ? PerfCountersNowMs() : 0.0;
     // Renders the game frame buffer to the final window and finishes the GUI
     gui->EndDraw();
+    const double endFrameStart = detail ? PerfCountersNowMs() : 0.0;
     // Finalize swap buffers
     mInterpreter->EndFrame();
+    if (detail) {
+        uiMs += endFrameStart - uiEndStart;
+        gPerfCounters.uiMs += uiMs;
+        gPerfCounters.endFrameMs += PerfCountersNowMs() - endFrameStart;
+    }
 
     return true;
 }

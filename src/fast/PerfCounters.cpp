@@ -60,4 +60,10 @@ PerfCounters PerfCountersGet() {
     return gPerfCounters;
 }
 
+bool gPerfFrameDetail = false;
+
+double PerfCountersNowMs() {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
 } // namespace Fast

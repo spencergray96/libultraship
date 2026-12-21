@@ -38,6 +38,7 @@
 #include "fast/backends/gfx_rendering_api.h"
 #include "fast/interpreter.h"
 #include "fast/StaticMeshCache.h"
+#include "fast/PerfCounters.h"
 
 #include <prism/processor.h>
 #include "ship/config/ConsoleVariable.h"
@@ -1770,7 +1771,102 @@ void GfxRenderingAPIDX11::OnResize() {
     // create_render_target_views(true);
 }
 
+// The GPU frame timer behind gpu_ms (PerfCounters.h, frame detail only). A ring of query sets, one per frame:
+// a TIMESTAMP_DISJOINT query bracketing a begin and an end TIMESTAMP, begun in StartFrame and ended in EndFrame
+// before its Flush. Results are read a few frames later with DONOTFLUSH, so the CPU never waits on the GPU: a set
+// whose result is not ready stays pending, and with every set pending the frame goes untimed (gpuSkipped). A
+// disjoint interval (the GPU clock changed mid-frame) is dropped and counted the same way.
+//
+// Elapsed GPU time includes any stretch where the GPU sat idle waiting for the CPU's commands, so it over-reads a
+// CPU-bound frame. It does not cover the depth readback's copy, which runs between frames.
+namespace {
+constexpr int kGpuTimerSlots = 6;
+struct GpuTimerSlot {
+    ComPtr<ID3D11Query> disjoint;
+    ComPtr<ID3D11Query> begin;
+    ComPtr<ID3D11Query> end;
+    enum State { Free, Open, Pending } state = Free;
+};
+GpuTimerSlot sGpuTimerSlots[kGpuTimerSlots];
+bool sGpuTimerCreated = false;
+bool sGpuTimerFailed = false; // a query could not be created: the timer stays off for the session
+int sGpuTimerNext = 0;        // the slot the next frame opens
+int sGpuTimerOldest = 0;      // the oldest slot that may be pending
+int sGpuTimerOpen = -1;       // the slot this frame opened, or -1
+
+// Reads every pending slot whose result is ready, oldest first, and stops at the first that is not.
+void GpuTimerCollect(ID3D11DeviceContext* ctx) {
+    while (sGpuTimerSlots[sGpuTimerOldest].state == GpuTimerSlot::Pending) {
+        GpuTimerSlot& s = sGpuTimerSlots[sGpuTimerOldest];
+        D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj;
+        UINT64 t0 = 0;
+        UINT64 t1 = 0;
+        if (ctx->GetData(s.disjoint.Get(), &dj, sizeof(dj), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK ||
+            ctx->GetData(s.begin.Get(), &t0, sizeof(t0), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK ||
+            ctx->GetData(s.end.Get(), &t1, sizeof(t1), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) {
+            return;
+        }
+        if (dj.Disjoint || dj.Frequency == 0 || t1 < t0) {
+            gPerfCounters.gpuSkipped++;
+        } else {
+            const double ms = (double)(t1 - t0) * 1000.0 / (double)dj.Frequency;
+            gPerfCounters.gpuMs += ms;
+            gPerfCounters.gpuFrames++;
+            gPerfCounters.gpuMaxMs = (std::max)(gPerfCounters.gpuMaxMs, ms);
+        }
+        s.state = GpuTimerSlot::Free;
+        sGpuTimerOldest = (sGpuTimerOldest + 1) % kGpuTimerSlots;
+    }
+}
+
+void GpuTimerBeginFrame(ID3D11Device* device, ID3D11DeviceContext* ctx) {
+    if (!sGpuTimerCreated) {
+        sGpuTimerCreated = true;
+        const D3D11_QUERY_DESC disjointDesc = { D3D11_QUERY_TIMESTAMP_DISJOINT, 0 };
+        const D3D11_QUERY_DESC stampDesc = { D3D11_QUERY_TIMESTAMP, 0 };
+        for (GpuTimerSlot& s : sGpuTimerSlots) {
+            if (FAILED(device->CreateQuery(&disjointDesc, s.disjoint.GetAddressOf())) ||
+                FAILED(device->CreateQuery(&stampDesc, s.begin.GetAddressOf())) ||
+                FAILED(device->CreateQuery(&stampDesc, s.end.GetAddressOf()))) {
+                sGpuTimerFailed = true;
+            }
+        }
+    }
+    if (sGpuTimerFailed || sGpuTimerOpen >= 0) {
+        return;
+    }
+    GpuTimerCollect(ctx);
+    GpuTimerSlot& s = sGpuTimerSlots[sGpuTimerNext];
+    if (s.state != GpuTimerSlot::Free) {
+        gPerfCounters.gpuSkipped++;
+        return;
+    }
+    ctx->Begin(s.disjoint.Get());
+    ctx->End(s.begin.Get()); // a timestamp query has no Begin: End records the time
+    s.state = GpuTimerSlot::Open;
+    sGpuTimerOpen = sGpuTimerNext;
+    sGpuTimerNext = (sGpuTimerNext + 1) % kGpuTimerSlots;
+}
+
+// Closes the frame's slot. Runs whether or not frame detail is still on, so a slot opened before the
+// switch went off is never left open.
+void GpuTimerEndFrame(ID3D11DeviceContext* ctx) {
+    if (sGpuTimerOpen < 0) {
+        return;
+    }
+    GpuTimerSlot& s = sGpuTimerSlots[sGpuTimerOpen];
+    ctx->End(s.end.Get());
+    ctx->End(s.disjoint.Get());
+    s.state = GpuTimerSlot::Pending;
+    sGpuTimerOpen = -1;
+}
+} // namespace
+
 void GfxRenderingAPIDX11::StartFrame() {
+    if (gPerfFrameDetail) {
+        GpuTimerBeginFrame(mDevice.Get(), mContext.Get());
+    }
+
     // Set per-frame constant buffer
     ID3D11Buffer* buffers[3] = { mPerFrameCb.Get(), mPerDrawCb.Get(), mPerPrimDepthCb.Get() };
     mContext->PSSetConstantBuffers(0, 3, buffers);
@@ -1783,6 +1879,7 @@ void GfxRenderingAPIDX11::StartFrame() {
 }
 
 void GfxRenderingAPIDX11::EndFrame() {
+    GpuTimerEndFrame(mContext.Get());
     mContext->Flush();
 }
 

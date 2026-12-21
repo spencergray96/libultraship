@@ -59,7 +59,30 @@ struct PerfCounters {
     uint64_t lastTrisBaked;
     uint64_t lastTexEntriesUsed; // distinct cache entries the frame bound: its texture working set,
                                  // which is what has to fit under texCacheMax to avoid re-uploads
+
+    // The rest of the frame, outside Interpreter::Run. Written only while gPerfFrameDetail is on (see
+    // below); totals in ms since it was switched on, except the *MaxMs gauges, which their reader zeroes.
+    double uiMs;          // Gui::StartDraw + Gui::EndDraw: ImGui's new frame, menus and windows, its render
+    double endFrameMs;    // the whole of Interpreter::EndFrame: backend flush, limiter, Present, latency wait
+    double waitMs;        // the limiter's sleep and spin plus the frame-latency waitable wait (DXGI)
+    double latWaitMs;     // the frame-latency waitable wait alone: blocked on the GPU and the present queue
+    double presentMs;     // the IDXGISwapChain::Present call alone
+    uint64_t presents;    // frames that reached Present (DXGI)
+    double readbackMs;    // backend GetPixelDepth calls, each a synchronous GPU readback
+    uint64_t readbacks;   // how many of those calls
+    double readbackMaxMs; // gauge: the longest single readback since the reader last zeroed it
+    double gpuMs;         // GPU time from the backend's StartFrame to its EndFrame, summed over timed frames (DX11)
+    uint64_t gpuFrames;   // frames whose GPU time resolved
+    uint64_t gpuSkipped;  // frames left untimed: no free query slot, or a disjoint (unreliable) interval
+    double gpuMaxMs;      // gauge: the longest resolved GPU frame since the reader last zeroed it
 };
+
+// Switches on the frame-detail timers above: about a dozen steady_clock reads a rendered frame and, on
+// DX11, a GPU timestamp query pair. Off by default, so an ordinary session pays one predictable branch per
+// timer and creates no GPU queries; a host turns it on for a measuring session (Ship of Harkinian: agent
+// mode). Read once per function on the render thread, so flipping it mid-frame cannot pair a real clock
+// read with a skipped one.
+extern bool gPerfFrameDetail;
 
 // The live block. The hot path increments it directly so a flush costs an add rather than a
 // call; everyone else should go through PerfCountersGet().
@@ -82,5 +105,9 @@ struct PerfCountersFrameScope {
 // Totals are cumulative, so a caller wanting per-window figures should keep its own previous
 // snapshot and subtract.
 PerfCounters PerfCountersGet();
+
+// Milliseconds since an arbitrary epoch, from the same steady_clock as the frame bracket: the clock the
+// frame-detail timers take their two reads from.
+double PerfCountersNowMs();
 
 } // namespace Fast

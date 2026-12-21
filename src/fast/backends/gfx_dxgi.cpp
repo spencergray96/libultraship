@@ -34,6 +34,7 @@
 #include "fast/backends/gfx_screen_config.h"
 #include "fast/interpreter.h"
 #include "fast/Fast3dGui.h"
+#include "fast/PerfCounters.h"
 
 #define DECLARE_GFX_DXGI_FUNCTIONS
 #include "fast/backends/gfx_dxgi.h"
@@ -920,6 +921,9 @@ void GfxWindowBackendDXGI::SwapBuffersBegin() {
     // interval the user wants instead (V-Sync toggle).
     mVsyncEnabled = Ship::Context::GetRawInstance()->GetConsoleVariables()->GetInteger(CVAR_VSYNC_ENABLED, 1) ? 1 : 0;
 
+    // The frame-detail timers (PerfCounters.h): the limiter's sleep and spin, then Present on its own.
+    const bool detail = gPerfFrameDetail;
+    const double waitStart = detail ? PerfCountersNowMs() : 0.0;
     LARGE_INTEGER t;
     QueryPerformanceCounter(&t);
     int64_t next = qpc_to_100ns(mPreviousPresentTime.QuadPart) +
@@ -941,11 +945,17 @@ void GfxWindowBackendDXGI::SwapBuffersBegin() {
     }
     QueryPerformanceCounter(&t);
     mPreviousPresentTime = t;
+    const double presentStart = detail ? PerfCountersNowMs() : 0.0;
     if (mTearingSupport && !mVsyncEnabled) {
         // 512: DXGI_PRESENT_ALLOW_TEARING - allows for true V-Sync off with flip model
         ThrowIfFailed(swap_chain->Present(mVsyncEnabled, DXGI_PRESENT_ALLOW_TEARING));
     } else {
         ThrowIfFailed(swap_chain->Present(mVsyncEnabled, 0));
+    }
+    if (detail) {
+        gPerfCounters.waitMs += presentStart - waitStart;
+        gPerfCounters.presentMs += PerfCountersNowMs() - presentStart;
+        gPerfCounters.presents++;
     }
 
     UINT this_present_id;
@@ -982,7 +992,15 @@ void GfxWindowBackendDXGI::SwapBuffersEnd() {
 
     if (!mDroppedFrame) {
         if (mWaitableObject != nullptr) {
+            // Frame-detail timer: time blocked on the GPU and the present queue. It counts in waitMs as well.
+            const bool detail = gPerfFrameDetail;
+            const double latStart = detail ? PerfCountersNowMs() : 0.0;
             WaitForSingleObject(mWaitableObject, INFINITE);
+            if (detail) {
+                const double latMs = PerfCountersNowMs() - latStart;
+                gPerfCounters.latWaitMs += latMs;
+                gPerfCounters.waitMs += latMs;
+            }
         }
         // else TODO: maybe sleep until some estimated time the frame will be shown to reduce lag
     }
