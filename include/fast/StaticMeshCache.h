@@ -89,6 +89,12 @@ bool StaticBakeSortsByMaterial();
 // when it is switched on.
 void StaticBakeRegister(const void* displayList);
 
+// Drop one registration and release its GPU buffer and held textures, for a host that will never draw
+// that key again (a held copy whose picture was reimported, sturdy-bassoon#339). A list drawn under the
+// key afterwards is interpreted, as any unregistered list is. A key being recorded right now is left
+// alone. Unknown keys are a no-op.
+void StaticBakeForget(const void* displayList);
+
 // A SKINNED list (sturdy-bassoon#335; the ADR "limb NPCs are skinned on the GPU", 2026-12-10): a display list that
 // loads one matrix a slot from segment 0x0D and draws under it, as an RS NPC's limb list does. Its record pass keeps
 // each vertex in its slot's own space with the slot in the recorded w, and its replay hands the backend the frame's

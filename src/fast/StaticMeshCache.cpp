@@ -365,6 +365,8 @@ void BuildOpcodeTable() {
         0xf0, // G_LOADTLUT    (a palette; CI textures are expanded to RGBA at upload, so only here)
         0xf2, // G_SETTILESIZE (a scroll changes it per frame, but reaches the list through a segment)
         0xf3, // G_LOADBLOCK
+        0x47, // G_LOADBLOCK_WIDE (G_LOADBLOCK with a texel count past 4096: a boat's sail picture,
+              //                   sturdy-bassoon#339; the same GfxDpLoadBlock, so held the same way)
         0xf5, // G_SETTILE
         0xfa, // G_SETPRIMCOLOR
         0xfb, // G_SETENVCOLOR
@@ -901,6 +903,15 @@ void StaticBakeRegister(const void* displayList) {
         return;
     }
     sEntries.emplace(displayList, Entry{});
+}
+
+void StaticBakeForget(const void* displayList) {
+    auto it = sEntries.find(displayList);
+    if (it == sEntries.end() || &it->second == sRecording) {
+        return;
+    }
+    ReleaseGpu(it->second);
+    sEntries.erase(it);
 }
 
 void StaticBakeRegisterSkinned(const void* displayList) {
@@ -1681,6 +1692,8 @@ bool StaticBakeSortsByMaterial() {
     return false;
 }
 void StaticBakeRegister(const void*) {
+}
+void StaticBakeForget(const void*) {
 }
 void StaticBakeReset() {
 }
