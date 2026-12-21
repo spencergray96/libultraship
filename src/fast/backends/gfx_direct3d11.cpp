@@ -1778,7 +1778,11 @@ void GfxRenderingAPIDX11::OnResize() {
 // disjoint interval (the GPU clock changed mid-frame) is dropped and counted the same way.
 //
 // Elapsed GPU time includes any stretch where the GPU sat idle waiting for the CPU's commands, so it over-reads a
-// CPU-bound frame. It does not cover the depth readback's copy, which runs between frames.
+// CPU-bound frame. It does not cover the depth readback's copy, which runs between frames. Switched off and on
+// again, the first interval also collects the frames still pending from before.
+//
+// The anonymous namespace makes everything in it private to this file. `(std::max)` in parentheses keeps the
+// Windows headers' `max` macro from expanding it.
 namespace {
 constexpr int kGpuTimerSlots = 6;
 struct GpuTimerSlot {
@@ -1819,6 +1823,8 @@ void GpuTimerCollect(ID3D11DeviceContext* ctx) {
     }
 }
 
+// Opens this frame's slot. If StartFrame is reached again before EndFrame (Interpreter::Run and RunGuiOnly each
+// call it), the slot already open covers it.
 void GpuTimerBeginFrame(ID3D11Device* device, ID3D11DeviceContext* ctx) {
     if (!sGpuTimerCreated) {
         sGpuTimerCreated = true;

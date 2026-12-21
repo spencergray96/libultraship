@@ -80,8 +80,8 @@ struct PerfCounters {
 // Switches on the frame-detail timers above: about a dozen steady_clock reads a rendered frame and, on
 // DX11, a GPU timestamp query pair. Off by default, so an ordinary session pays one predictable branch per
 // timer and creates no GPU queries; a host turns it on for a measuring session (Ship of Harkinian: agent
-// mode). Read once per function on the render thread, so flipping it mid-frame cannot pair a real clock
-// read with a skipped one.
+// mode). Read once per function, so flipping it mid-frame cannot pair a real clock read with a skipped one.
+// A plain bool rather than an atomic: the host's game loop, its console and the renderer share one thread.
 extern bool gPerfFrameDetail;
 
 // The live block. The hot path increments it directly so a flush costs an add rather than a

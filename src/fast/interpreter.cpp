@@ -6561,6 +6561,7 @@ uint16_t Interpreter::GetPixelDepth(float x, float y) {
     mGetPixelDepthPending.emplace(x, y);
 
     // Frame-detail timer (PerfCounters.h): the backend call is a synchronous GPU readback, timed whole.
+    // `(std::max)` in parentheses keeps the Windows headers' `max` macro from expanding it.
     const bool detail = gPerfFrameDetail;
     const double readbackStart = detail ? PerfCountersNowMs() : 0.0;
     std::unordered_map<std::pair<float, float>, uint16_t, hash_pair_ff> res =
