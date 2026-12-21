@@ -6550,6 +6550,7 @@ void Interpreter::AdjustPixelDepthCoordinates(float& x, float& y) {
 
 bool gLateDepthReadback = true; // gfx_rendering_api.h
 
+// An unnamed namespace keeps what is inside it private to this file.
 namespace {
 // Pairs this call's late-readback requests with the collected read's, both in the order they were asked for, and
 // answers each request from its partner's value. The pairing keeps that order: the host asks in the same order every
@@ -6568,6 +6569,7 @@ PairLateDepth(const std::vector<std::pair<float, float>>& asked, const std::vect
     // cost[i][j] (flattened to i * (n + 1) + j) is the best pairing of asked[0..i) with read[0..j). Leaving one side's
     // entry unpaired costs kUnpaired, far more than any distance on screen, so the most pairs always wins. A handful
     // of requests a tick, so the table is tiny.
+    // constexpr: a compile-time constant. `enum Step : uint8_t` stores each step in one byte.
     constexpr double kUnpaired = 1e9;
     enum Step : uint8_t { Pair, SkipAsked, SkipRead };
     std::vector<double> cost((m + 1) * (n + 1), 0.0);
@@ -6621,13 +6623,18 @@ PairLateDepth(const std::vector<std::pair<float, float>>& asked, const std::vect
 }
 } // namespace
 
-// The order of a depth request is kept beside the set (mGetPixelDepthOrder): the late readback pairs requests by it.
-// A set's emplace returns (where, inserted); .second is false for a coordinate already asked for, kept once.
-void Interpreter::GetPixelDepthPrepare(float x, float y) {
-    AdjustPixelDepthCoordinates(x, y);
+// Adds a request to the pending set and, the first time, to mGetPixelDepthOrder: the late readback pairs requests by
+// the order they were made. A set's emplace returns (where, inserted); .second is false for a coordinate already
+// asked for, which is kept once.
+void Interpreter::AddPixelDepthRequest(float x, float y) {
     if (mGetPixelDepthPending.emplace(x, y).second) {
         mGetPixelDepthOrder.emplace_back(x, y);
     }
+}
+
+void Interpreter::GetPixelDepthPrepare(float x, float y) {
+    AdjustPixelDepthCoordinates(x, y);
+    AddPixelDepthRequest(x, y);
 }
 
 uint16_t Interpreter::GetPixelDepth(float x, float y) {
@@ -6637,9 +6644,7 @@ uint16_t Interpreter::GetPixelDepth(float x, float y) {
         return it->second;
     }
 
-    if (mGetPixelDepthPending.emplace(x, y).second) {
-        mGetPixelDepthOrder.emplace_back(x, y);
-    }
+    AddPixelDepthRequest(x, y);
 
     // Frame-detail timer (PerfCounters.h): the backend call, timed whole. A synchronous readback waits for the GPU
     // here; a late one only issues its read and collects the previous one.
@@ -6647,7 +6652,7 @@ uint16_t Interpreter::GetPixelDepth(float x, float y) {
     const bool detail = gPerfFrameDetail;
     const double readbackStart = detail ? PerfCountersNowMs() : 0.0;
     std::unordered_map<std::pair<float, float>, uint16_t, hash_pair_ff> res;
-    if (gLateDepthReadback && mRapi->SupportsLateDepthReadback()) {
+    if (PixelDepthIsLate()) {
         res = GetPixelDepthLate();
     } else {
         // Synchronous. Any late state is dropped (the backend drops its read in flight too), so switching the late
@@ -6668,6 +6673,10 @@ uint16_t Interpreter::GetPixelDepth(float x, float y) {
     mGetPixelDepthOrder.clear();
 
     return mGetPixelDepthCached.find(std::make_pair(x, y))->second;
+}
+
+bool Interpreter::PixelDepthIsLate() {
+    return gLateDepthReadback && mRapi->SupportsLateDepthReadback();
 }
 
 // The late readback: this call's read goes to the GPU and the answer comes from the read the previous call issued,

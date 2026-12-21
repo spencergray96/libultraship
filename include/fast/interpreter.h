@@ -459,8 +459,10 @@ class Interpreter {
     double mSkyColourLastTime = 0.0;
     void ResetFrameBuffer();
     void AdjustPixelDepthCoordinates(float& x, float& y);
+    void AddPixelDepthRequest(float x, float y);
     void GetPixelDepthPrepare(float x, float y);
     uint16_t GetPixelDepth(float x, float y);
+    bool PixelDepthIsLate();
     std::unordered_map<std::pair<float, float>, uint16_t, hash_pair_ff> GetPixelDepthLate();
     void RegisterBlendedTexture(const char* name, uint8_t* mask, uint8_t* replacement);
     void UnregisterBlendedTexture(const char* name);

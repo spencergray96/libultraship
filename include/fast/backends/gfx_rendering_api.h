@@ -283,6 +283,8 @@ class GfxRenderingAPI {
     // when it collected, with the values in `collected` keyed by the coordinates that read was issued for. `issued`
     // says whether this call's read went out: it does not while the earlier one is still on the GPU, whose buffer
     // it would reuse. Only one read is ever in flight, so a collected read is always the one last issued.
+    // `issued` and `collected` are references (`&`): the function writes the caller's own variables, its two
+    // results beside the returned bool.
     virtual bool SupportsLateDepthReadback() const {
         return false;
     }

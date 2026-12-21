@@ -135,6 +135,10 @@ uint16_t Fast3dWindow::GetPixelDepth(float x, float y) {
     return mInterpreter->GetPixelDepth(x, y);
 }
 
+bool Fast3dWindow::PixelDepthIsLate() {
+    return mInterpreter->PixelDepthIsLate();
+}
+
 void Fast3dWindow::InitWindowManager() {
     SetWindowBackend(GetSavedWindowBackend());
 

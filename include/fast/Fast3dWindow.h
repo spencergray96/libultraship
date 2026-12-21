@@ -78,6 +78,8 @@ class Fast3dWindow : public Ship::Window {
     void SetMaximumFrameLatency(int32_t latency);
     void GetPixelDepthPrepare(float x, float y);
     uint16_t GetPixelDepth(float x, float y);
+    // True when GetPixelDepth answers from the read issued by the previous call (gLateDepthReadback).
+    bool PixelDepthIsLate();
     void SetTextureFilter(FilteringMode filteringMode);
     void SetRendererUCode(UcodeHandlers ucode);
     void EnableSRGBMode();
