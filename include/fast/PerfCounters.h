@@ -68,9 +68,12 @@ struct PerfCounters {
     double latWaitMs;     // the frame-latency waitable wait alone: blocked on the GPU and the present queue
     double presentMs;     // the IDXGISwapChain::Present call alone
     uint64_t presents;    // frames that reached Present (DXGI)
-    double readbackMs;    // backend GetPixelDepth calls, each a synchronous GPU readback
+    double readbackMs;    // backend GetPixelDepth calls: a synchronous GPU readback, or a late one's issue and collect
     uint64_t readbacks;   // how many of those calls
     double readbackMaxMs; // gauge: the longest single readback since the reader last zeroed it
+    uint64_t readbacksNotReady; // late readback (gLateDepthReadback, DX11): calls that found the previous read
+                                // still on the GPU, issued nothing and answered from an older one. Counted
+                                // whatever gPerfFrameDetail says: it is an event, not a timer
     double gpuMs;         // GPU time from the backend's StartFrame to its EndFrame, summed over timed frames (DX11)
     uint64_t gpuFrames;   // frames whose GPU time resolved
     uint64_t gpuSkipped;  // frames left untimed: no free query slot, or a disjoint (unreliable) interval

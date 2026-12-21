@@ -275,8 +275,22 @@ class GfxRenderingAPI {
     }
     virtual void ReadFramebufferToCPU(int fbId, uint32_t width, uint32_t height, uint16_t* rgba16Buf) = 0;
     virtual void ResolveMSAAColorBuffer(int fbIdTarger, int fbIdSrc) = 0;
+    // The depth at each coordinate, in framebuffer pixels: waits for the GPU to finish everything queued first.
     virtual std::unordered_map<std::pair<float, float>, uint16_t, hash_pair_ff>
     GetPixelDepth(int fb_id, const std::set<std::pair<float, float>>& coordinates) = 0;
+    // The late readback (gLateDepthReadback, below), where SupportsLateDepthReadback(): issues a read of `coordinates`
+    // without waiting for it, and collects the read issued before it if the GPU has finished that one. Returns true
+    // when it collected, with the values in `collected` keyed by the coordinates that read was issued for. `issued`
+    // says whether this call's read went out: it does not while the earlier one is still on the GPU, whose buffer
+    // it would reuse. Only one read is ever in flight, so a collected read is always the one last issued.
+    virtual bool SupportsLateDepthReadback() const {
+        return false;
+    }
+    virtual bool GetPixelDepthLate(int fb_id, const std::set<std::pair<float, float>>& coordinates, bool& issued,
+                                   std::unordered_map<std::pair<float, float>, uint16_t, hash_pair_ff>& collected) {
+        issued = false;
+        return false;
+    }
     virtual void* GetFramebufferTextureId(int fbId) = 0;
     virtual void SelectTextureFb(int fbId) = 0;
     virtual void DeleteTexture(uint32_t texId) = 0;
@@ -417,4 +431,14 @@ class GfxRenderingAPI {
     float mCurrentPrimDepth = 0.0f;
     bool mPrimDepthDirty = true;
 };
+
+// The late depth readback. On (the default) and on a backend that supports it, Interpreter::GetPixelDepth does not
+// wait for the GPU: each call issues its read and answers from the one the previous call issued, so a host that
+// reads once a game tick sees depth one tick older. Off, it waits for this call's own read. DX11 supports it;
+// OpenGL and Metal always read synchronously and ignore it.
+//
+// Why: the synchronous read blocks until the GPU has finished everything queued before it, which costs
+// 0.1-0.7 ms of CPU a tick on a busy GPU (sturdy-bassoon#346).
+// A plain bool rather than an atomic: the host's game loop, its console and the renderer share one thread.
+extern bool gLateDepthReadback;
 } // namespace Fast

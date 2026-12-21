@@ -461,6 +461,7 @@ class Interpreter {
     void AdjustPixelDepthCoordinates(float& x, float& y);
     void GetPixelDepthPrepare(float x, float y);
     uint16_t GetPixelDepth(float x, float y);
+    std::unordered_map<std::pair<float, float>, uint16_t, hash_pair_ff> GetPixelDepthLate();
     void RegisterBlendedTexture(const char* name, uint8_t* mask, uint8_t* replacement);
     void UnregisterBlendedTexture(const char* name);
 
@@ -633,7 +634,13 @@ class Interpreter {
     int mGameFbMsaaResolved{}; // game_framebuffer_msaa_resolved;
 
     std::set<std::pair<float, float>> mGetPixelDepthPending; // get_pixel_depth_pending;
+    std::vector<std::pair<float, float>> mGetPixelDepthOrder; // mGetPixelDepthPending in the order it was asked for
     std::unordered_map<std::pair<float, float>, uint16_t, hash_pair_ff> mGetPixelDepthCached; // get_pixel_depth_cached;
+    // The late depth readback (gLateDepthReadback): the request order of the read in flight, and of the last one
+    // collected beside its values. Each late answer pairs this call's requests with the collected read's by order.
+    std::vector<std::pair<float, float>> mLateDepthInFlightOrder;
+    std::vector<std::pair<float, float>> mLateDepthLastOrder;
+    std::unordered_map<std::pair<float, float>, uint16_t, hash_pair_ff> mLateDepthLast;
     std::map<std::string, MaskedTextureEntry, std::less<>> mMaskedTextures;
     std::unordered_map<uintptr_t, int> mFbTextures; // CPU addr -> GPU FB id
 

@@ -2571,8 +2571,10 @@ FilteringMode GfxRenderingAPIDX11::GetTextureFilter() {
     return mCurrentFilterMode;
 }
 
-std::unordered_map<std::pair<float, float>, uint16_t, hash_pair_ff>
-GfxRenderingAPIDX11::GetPixelDepth(int fb_id, const std::set<std::pair<float, float>>& coordinates) {
+// Copies the depth at each coordinate into mDepthValueOutputBufferCopy, in the set's order: one compute thread per
+// point samples the depth target (the multisampled one directly when MSAA is on) into a small buffer, which is then
+// copied into the staging buffer. Nothing here waits; mapping the staging buffer is what waits for the GPU.
+void GfxRenderingAPIDX11::IssueDepthRead(int fb_id, const std::set<std::pair<float, float>>& coordinates) {
     FramebufferDX11& fb = mFrameBuffers[fb_id];
     TextureData& td = mTextures[fb.texture_id];
 
@@ -2664,6 +2666,19 @@ GfxRenderingAPIDX11::GetPixelDepth(int fb_id, const std::set<std::pair<float, fl
     mContext->Dispatch(coordinates.size(), 1, 1);
 
     mContext->CopyResource(mDepthValueOutputBufferCopy.Get(), mDepthValueOutputBuffer.Get());
+
+    ID3D11ShaderResourceView* null_arr[2] = { nullptr, nullptr };
+    mContext->CSSetShaderResources(0, 2, null_arr);
+}
+
+std::unordered_map<std::pair<float, float>, uint16_t, hash_pair_ff>
+GfxRenderingAPIDX11::GetPixelDepth(int fb_id, const std::set<std::pair<float, float>>& coordinates) {
+    // A late read still in flight is dropped: this read's copy overwrites its staging buffer.
+    mLateDepthInFlight = false;
+    IssueDepthRead(fb_id, coordinates);
+
+    // Waits for the GPU to finish everything queued before the copy.
+    D3D11_MAPPED_SUBRESOURCE ms;
     ThrowIfFailed(mContext->Map(mDepthValueOutputBufferCopy.Get(), 0, D3D11_MAP_READ, 0, &ms));
     std::unordered_map<std::pair<float, float>, uint16_t, hash_pair_ff> res;
     {
@@ -2673,11 +2688,37 @@ GfxRenderingAPIDX11::GetPixelDepth(int fb_id, const std::set<std::pair<float, fl
         }
     }
     mContext->Unmap(mDepthValueOutputBufferCopy.Get(), 0);
-
-    ID3D11ShaderResourceView* null_arr[2] = { nullptr, nullptr };
-    mContext->CSSetShaderResources(0, 2, null_arr);
-
     return res;
+}
+
+bool GfxRenderingAPIDX11::GetPixelDepthLate(int fb_id, const std::set<std::pair<float, float>>& coordinates,
+                                            bool& issued,
+                                            std::unordered_map<std::pair<float, float>, uint16_t, hash_pair_ff>& collected) {
+    issued = false;
+    bool got = false;
+    if (mLateDepthInFlight) {
+        D3D11_MAPPED_SUBRESOURCE ms;
+        const HRESULT hr =
+            mContext->Map(mDepthValueOutputBufferCopy.Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &ms);
+        if (hr == DXGI_ERROR_WAS_STILL_DRAWING) {
+            // Its staging buffer is still the GPU's, so this call's read cannot be copied into it either.
+            gPerfCounters.readbacksNotReady++;
+            return false;
+        }
+        ThrowIfFailed(hr);
+        collected.clear();
+        for (size_t i = 0; i < mLateDepthIssued.size(); i++) {
+            collected.emplace(mLateDepthIssued[i], static_cast<uint16_t>(static_cast<float*>(ms.pData)[i] * 65532.0f));
+        }
+        mContext->Unmap(mDepthValueOutputBufferCopy.Get(), 0);
+        mLateDepthInFlight = false;
+        got = true;
+    }
+    IssueDepthRead(fb_id, coordinates);
+    mLateDepthIssued.assign(coordinates.begin(), coordinates.end());
+    mLateDepthInFlight = true;
+    issued = true;
+    return got;
 }
 
 ImTextureID GfxRenderingAPIDX11::GetTextureById(int id) {

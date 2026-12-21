@@ -6059,6 +6059,7 @@ void Interpreter::RunGuiOnly() {
     SpReset();
 
     mGetPixelDepthPending.clear();
+    mGetPixelDepthOrder.clear();
     mGetPixelDepthCached.clear();
 
     mRapi->UpdateFramebufferParameters(0, mGfxCurrentWindowDimensions.width, mGfxCurrentWindowDimensions.height, 1,
@@ -6112,6 +6113,7 @@ void Interpreter::Run(Gfx* commands, const std::unordered_map<Mtx*, MtxF>& mtx_r
 #endif
 
     mGetPixelDepthPending.clear();
+    mGetPixelDepthOrder.clear();
     mGetPixelDepthCached.clear();
 
     mCurMtxReplacements = &mtx_replacements;
@@ -6546,9 +6548,86 @@ void Interpreter::AdjustPixelDepthCoordinates(float& x, float& y) {
     }
 }
 
+bool gLateDepthReadback = true; // gfx_rendering_api.h
+
+namespace {
+// Pairs this call's late-readback requests with the collected read's, both in the order they were asked for, and
+// answers each request from its partner's value. The pairing keeps that order: the host asks in the same order every
+// tick (Ship of Harkinian: the sun first, then the glow lights in light-list order), so the n-th request is normally
+// the same thing as last tick's n-th, wherever the camera has moved it. Pairing by distance instead swaps neighbours
+// in a fast camera turn, and a glow then shows its neighbour's answer: visible through a wall for a tick.
+// When a request was added or dropped (a glow came on screen or left it), the order-keeping pairing with the most
+// pairs and, among those, the shortest total distance decides which requests are new. A new request answers 0,
+// which every consumer reads as hidden: it shows a tick later than a synchronous read would show it, and never
+// through a wall. Before the first collected read every answer is 0.
+std::unordered_map<std::pair<float, float>, uint16_t, hash_pair_ff>
+PairLateDepth(const std::vector<std::pair<float, float>>& asked, const std::vector<std::pair<float, float>>& read,
+              const std::unordered_map<std::pair<float, float>, uint16_t, hash_pair_ff>& values) {
+    const size_t m = asked.size();
+    const size_t n = read.size();
+    // cost[i][j] (flattened to i * (n + 1) + j) is the best pairing of asked[0..i) with read[0..j). Leaving one side's
+    // entry unpaired costs kUnpaired, far more than any distance on screen, so the most pairs always wins. A handful
+    // of requests a tick, so the table is tiny.
+    constexpr double kUnpaired = 1e9;
+    enum Step : uint8_t { Pair, SkipAsked, SkipRead };
+    std::vector<double> cost((m + 1) * (n + 1), 0.0);
+    std::vector<uint8_t> step((m + 1) * (n + 1), Pair);
+    // A lambda (an inline function); [n] copies n into it.
+    const auto at = [n](size_t i, size_t j) { return i * (n + 1) + j; };
+    for (size_t i = 1; i <= m; i++) {
+        cost[at(i, 0)] = i * kUnpaired;
+        step[at(i, 0)] = SkipAsked;
+    }
+    for (size_t j = 1; j <= n; j++) {
+        cost[at(0, j)] = j * kUnpaired;
+        step[at(0, j)] = SkipRead;
+    }
+    for (size_t i = 1; i <= m; i++) {
+        for (size_t j = 1; j <= n; j++) {
+            const double dx = asked[i - 1].first - read[j - 1].first;
+            const double dy = asked[i - 1].second - read[j - 1].second;
+            double best = cost[at(i - 1, j - 1)] + std::sqrt(dx * dx + dy * dy);
+            uint8_t how = Pair;
+            if (cost[at(i - 1, j)] + kUnpaired < best) {
+                best = cost[at(i - 1, j)] + kUnpaired;
+                how = SkipAsked;
+            }
+            if (cost[at(i, j - 1)] + kUnpaired < best) {
+                best = cost[at(i, j - 1)] + kUnpaired;
+                how = SkipRead;
+            }
+            cost[at(i, j)] = best;
+            step[at(i, j)] = how;
+        }
+    }
+    std::unordered_map<std::pair<float, float>, uint16_t, hash_pair_ff> res;
+    size_t i = m;
+    size_t j = n;
+    while (i > 0) {
+        const uint8_t how = j > 0 ? step[at(i, j)] : SkipAsked;
+        if (how == Pair) {
+            const auto it = values.find(read[j - 1]);
+            res.emplace(asked[i - 1], it != values.end() ? it->second : 0);
+            i--;
+            j--;
+        } else if (how == SkipAsked) {
+            res.emplace(asked[i - 1], 0);
+            i--;
+        } else {
+            j--;
+        }
+    }
+    return res;
+}
+} // namespace
+
+// The order of a depth request is kept beside the set (mGetPixelDepthOrder): the late readback pairs requests by it.
+// A set's emplace returns (where, inserted); .second is false for a coordinate already asked for, kept once.
 void Interpreter::GetPixelDepthPrepare(float x, float y) {
     AdjustPixelDepthCoordinates(x, y);
-    mGetPixelDepthPending.emplace(x, y);
+    if (mGetPixelDepthPending.emplace(x, y).second) {
+        mGetPixelDepthOrder.emplace_back(x, y);
+    }
 }
 
 uint16_t Interpreter::GetPixelDepth(float x, float y) {
@@ -6558,14 +6637,26 @@ uint16_t Interpreter::GetPixelDepth(float x, float y) {
         return it->second;
     }
 
-    mGetPixelDepthPending.emplace(x, y);
+    if (mGetPixelDepthPending.emplace(x, y).second) {
+        mGetPixelDepthOrder.emplace_back(x, y);
+    }
 
-    // Frame-detail timer (PerfCounters.h): the backend call is a synchronous GPU readback, timed whole.
+    // Frame-detail timer (PerfCounters.h): the backend call, timed whole. A synchronous readback waits for the GPU
+    // here; a late one only issues its read and collects the previous one.
     // `(std::max)` in parentheses keeps the Windows headers' `max` macro from expanding it.
     const bool detail = gPerfFrameDetail;
     const double readbackStart = detail ? PerfCountersNowMs() : 0.0;
-    std::unordered_map<std::pair<float, float>, uint16_t, hash_pair_ff> res =
-        mRapi->GetPixelDepth(mRendersToFb ? mGameFb : 0, mGetPixelDepthPending);
+    std::unordered_map<std::pair<float, float>, uint16_t, hash_pair_ff> res;
+    if (gLateDepthReadback && mRapi->SupportsLateDepthReadback()) {
+        res = GetPixelDepthLate();
+    } else {
+        // Synchronous. Any late state is dropped (the backend drops its read in flight too), so switching the late
+        // readback back on starts from "hidden" rather than from an old picture.
+        mLateDepthInFlightOrder.clear();
+        mLateDepthLastOrder.clear();
+        mLateDepthLast.clear();
+        res = mRapi->GetPixelDepth(mRendersToFb ? mGameFb : 0, mGetPixelDepthPending);
+    }
     if (detail) {
         const double ms = PerfCountersNowMs() - readbackStart;
         gPerfCounters.readbackMs += ms;
@@ -6574,8 +6665,27 @@ uint16_t Interpreter::GetPixelDepth(float x, float y) {
     }
     mGetPixelDepthCached.merge(res);
     mGetPixelDepthPending.clear();
+    mGetPixelDepthOrder.clear();
 
     return mGetPixelDepthCached.find(std::make_pair(x, y))->second;
+}
+
+// The late readback: this call's read goes to the GPU and the answer comes from the read the previous call issued,
+// collected if the GPU has finished it (at a game tick apart it always has; PerfCounters::readbacksNotReady counts the
+// times it had not, when the answer comes from the read before).
+std::unordered_map<std::pair<float, float>, uint16_t, hash_pair_ff> Interpreter::GetPixelDepthLate() {
+    bool issued = false;
+    std::unordered_map<std::pair<float, float>, uint16_t, hash_pair_ff> collected;
+    if (mRapi->GetPixelDepthLate(mRendersToFb ? mGameFb : 0, mGetPixelDepthPending, issued, collected)) {
+        // std::move hands the containers' storage over rather than copying it; neither source is read again
+        // before it is refilled (issued is always true when a read was collected).
+        mLateDepthLast = std::move(collected);
+        mLateDepthLastOrder = std::move(mLateDepthInFlightOrder);
+    }
+    if (issued) {
+        mLateDepthInFlightOrder = mGetPixelDepthOrder;
+    }
+    return PairLateDepth(mGetPixelDepthOrder, mLateDepthLastOrder, mLateDepthLast);
 }
 
 void gfx_push_current_dir(char* path) {

@@ -29,7 +29,10 @@ API_EXPORT void GfxGetPixelDepthPrepare(float x, float y);
 /**
  * @brief Returns the pixel depth at screen coordinate (@p x, @p y).
  *
- * Must be called after GfxGetPixelDepthPrepare() for the same coordinates.
+ * Must be called after GfxGetPixelDepthPrepare() for the same coordinates. With Fast::gLateDepthReadback on (the
+ * default) and a backend that supports it (DX11), the value comes from the read the previous call issued, paired
+ * with this coordinate by the order the coordinates were asked for, so it is one call old; see
+ * Interpreter::GetPixelDepth.
  *
  * @param x Screen X coordinate in pixels.
  * @param y Screen Y coordinate in pixels.

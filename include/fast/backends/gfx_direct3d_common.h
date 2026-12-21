@@ -175,6 +175,11 @@ class GfxRenderingAPIDX11 final : public GfxRenderingAPI {
     void ResolveMSAAColorBuffer(int fbIdTarger, int fbIdSrc) override;
     std::unordered_map<std::pair<float, float>, uint16_t, hash_pair_ff>
     GetPixelDepth(int fb_id, const std::set<std::pair<float, float>>& coordinates) override;
+    bool SupportsLateDepthReadback() const override {
+        return true;
+    }
+    bool GetPixelDepthLate(int fb_id, const std::set<std::pair<float, float>>& coordinates, bool& issued,
+                           std::unordered_map<std::pair<float, float>, uint16_t, hash_pair_ff>& collected) override;
     void* GetFramebufferTextureId(int fbId) override;
     void SelectTextureFb(int fbId) override;
     void DeleteTexture(uint32_t texId) override;
@@ -257,6 +262,12 @@ class GfxRenderingAPIDX11 final : public GfxRenderingAPI {
     Microsoft::WRL::ComPtr<ID3D11ComputeShader> mComputeShaderMsaa;
     Microsoft::WRL::ComPtr<ID3DBlob> mComputeShaderMsaaBlob;
     size_t mCoordBufferSize;
+
+    // The late depth readback (GetPixelDepthLate). While mLateDepthInFlight, mDepthValueOutputBufferCopy holds a read
+    // the GPU may not have finished, issued for mLateDepthIssued (in buffer order).
+    void IssueDepthRead(int fb_id, const std::set<std::pair<float, float>>& coordinates);
+    bool mLateDepthInFlight = false;
+    std::vector<std::pair<float, float>> mLateDepthIssued;
 
     // The sky's colour (sturdy-bassoon#229; ReduceSkyColour). Built on the first SupportsSkyColour, feature level 11_0
     // and up: two compute passes (the band's columns into per-group partials, then those into the colour), the float
