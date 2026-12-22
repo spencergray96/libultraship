@@ -92,6 +92,7 @@ void ConsoleVariable::SetInteger(const char* name, int32_t value) {
     auto& variable = mVariables[name];
     if (variable == nullptr) {
         variable = std::make_shared<CVar>();
+        mShapeGeneration++;
     }
 
     variable->Type = ConsoleVariableType::Integer;
@@ -102,6 +103,7 @@ void ConsoleVariable::SetFloat(const char* name, float value) {
     auto& variable = mVariables[name];
     if (variable == nullptr) {
         variable = std::make_shared<CVar>();
+        mShapeGeneration++;
     }
 
     variable->Type = ConsoleVariableType::Float;
@@ -112,6 +114,7 @@ void ConsoleVariable::SetString(const char* name, const char* value) {
     auto& variable = mVariables[name];
     if (variable == nullptr) {
         variable = std::make_shared<CVar>();
+        mShapeGeneration++;
     }
 
     variable->Type = ConsoleVariableType::String;
@@ -125,6 +128,7 @@ void ConsoleVariable::SetColor(const char* name, Color_RGBA8 value) {
     auto& variable = mVariables[name];
     if (!variable) {
         variable = std::make_shared<CVar>();
+        mShapeGeneration++;
     }
 
     variable->Type = ConsoleVariableType::Color;
@@ -135,6 +139,7 @@ void ConsoleVariable::SetColor24(const char* name, Color_RGB8 value) {
     auto& variable = mVariables[name];
     if (!variable) {
         variable = std::make_shared<CVar>();
+        mShapeGeneration++;
     }
 
     variable->Type = ConsoleVariableType::Color24;
@@ -173,6 +178,7 @@ void ConsoleVariable::RegisterColor24(const char* name, Color_RGB8 defaultValue)
 
 void ConsoleVariable::ClearVariable(const char* name) {
     std::shared_ptr<Config> conf = Context::GetRawInstance()->GetConfig();
+    size_t erased = 0;
     auto var = Get(name);
     if (var != nullptr) {
         bool color = var->Type == ConsoleVariableType::Color || var->Type == ConsoleVariableType::Color24;
@@ -182,11 +188,11 @@ void ConsoleVariable::ClearVariable(const char* name) {
             std::string g = StringHelper::Sprintf("%s.%s", name, "G");
             std::string r = StringHelper::Sprintf("%s.%s", name, "R");
             std::string t = StringHelper::Sprintf("%s.%s", name, "Type");
-            mVariables.erase(a);
-            mVariables.erase(b);
-            mVariables.erase(g);
-            mVariables.erase(r);
-            mVariables.erase(t);
+            erased += mVariables.erase(a);
+            erased += mVariables.erase(b);
+            erased += mVariables.erase(g);
+            erased += mVariables.erase(r);
+            erased += mVariables.erase(t);
             conf->Erase(std::string("CVars.") + a);
             conf->Erase(std::string("CVars.") + b);
             conf->Erase(std::string("CVars.") + g);
@@ -197,7 +203,12 @@ void ConsoleVariable::ClearVariable(const char* name) {
             var->String = nullptr;
         }
     }
-    mVariables.erase(name);
+    erased += mVariables.erase(name);
+    // Only an erase that removed something moves the shape: every hidden GUI window clears its visibility CVar every
+    // frame, and that CVar is usually already gone.
+    if (erased != 0) {
+        mShapeGeneration++;
+    }
     conf->Erase(StringHelper::Sprintf("CVars.%s", name));
 }
 
@@ -215,6 +226,7 @@ void ConsoleVariable::CopyVariable(const char* from, const char* to) {
     auto& variableTo = mVariables[to];
     if (!variableTo) {
         variableTo = std::make_shared<CVar>();
+        mShapeGeneration++;
     }
 
     variableTo->Type = variableFrom->Type;
@@ -282,6 +294,7 @@ void ConsoleVariable::Load() {
     if (!mVariables.empty()) {
         mVariables.clear();
     }
+    mShapeGeneration++;
 
     LoadFromPath("", conf->GetNestedJson()["CVars"].items());
 

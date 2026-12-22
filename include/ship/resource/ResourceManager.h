@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <unordered_map>
 #include <unordered_set>
 #include <string>
@@ -334,6 +335,18 @@ class ResourceManager {
     void SetAltAssetsEnabled(bool isEnabled);
 
     /**
+     * @brief A count of everything that can change which resource a path loads: a cached resource unloaded, marked
+     * dirty or replaced, and alt assets switched on or off.
+     *
+     * A caller that loads the same paths over and over can remember what it got. Until this count moves the cache
+     * still holds that resource, so a pointer into it stays valid and a new load would return the same one. Read it
+     * before the load it guards: a change that lands during the load then counts as a later one.
+     */
+    uint64_t GetCacheGeneration() const {
+        return mCacheGeneration;
+    }
+
+    /**
      * @brief Loads raw file bytes from the archive, bypassing resource deserialization.
      * @param identifier Exact resource identifier.
      * @return Loaded File with raw buffer, or nullptr on failure.
@@ -426,6 +439,9 @@ class ResourceManager {
     std::shared_ptr<BS::thread_pool> mThreadPool;
     std::mutex mMutex;
     bool mAltAssetsEnabled = false;
+    // Atomic because DirtyResources and the async unloads run on the thread pool. Always moved after the change it
+    // counts, so a reader that sees the new value also sees the change.
+    std::atomic<uint64_t> mCacheGeneration = 0;
     // Private information for which owner and archive are default.
     uintptr_t mDefaultCacheOwner = 0;
     std::shared_ptr<Archive> mDefaultCacheArchive = nullptr;

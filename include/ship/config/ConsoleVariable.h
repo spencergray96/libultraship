@@ -60,6 +60,17 @@ class ConsoleVariable {
     std::shared_ptr<CVar> Get(const char* name);
 
     /**
+     * @brief A count of changes to which CVars exist: a new name, an erased one, a reload. Writing a new value to
+     * an existing CVar does not move it.
+     *
+     * A caller that reads many CVars often can hold the pointers Get() returned, nullptr included, and read them in
+     * place. Until this count moves, each is still what Get() would return.
+     */
+    uint64_t GetShapeGeneration() const {
+        return mShapeGeneration;
+    }
+
+    /**
      * @brief Returns the integer value of a CVar, or the default if not found or wrong type.
      * @param name         CVar name.
      * @param defaultValue Value to return when the CVar is absent.
@@ -209,5 +220,6 @@ class ConsoleVariable {
         }
     };
     std::unordered_map<std::string, std::shared_ptr<CVar>, TransparentStringHash, TransparentStringEqual> mVariables;
+    uint64_t mShapeGeneration = 0;
 };
 } // namespace Ship
