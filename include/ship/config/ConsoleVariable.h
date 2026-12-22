@@ -2,6 +2,7 @@
 
 #include "ship/utils/color.h"
 #include <nlohmann/json.hpp>
+#include <atomic>
 #include <stdint.h>
 #include <memory>
 #include <unordered_map>
@@ -220,6 +221,8 @@ class ConsoleVariable {
         }
     };
     std::unordered_map<std::string, std::shared_ptr<CVar>, TransparentStringHash, TransparentStringEqual> mVariables;
-    uint64_t mShapeGeneration = 0;
+    // Atomic so that two threads creating CVars at once (randomizer generation sets some off the game thread)
+    // cannot count as one change. It does not make mVariables itself safe to share.
+    std::atomic<uint64_t> mShapeGeneration = 0;
 };
 } // namespace Ship

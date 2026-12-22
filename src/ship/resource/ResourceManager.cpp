@@ -155,7 +155,8 @@ std::shared_ptr<IResource> ResourceManager::LoadResourceProcess(const ResourceId
     auto file = LoadFileProcess(identifier.Path);
     if (file == nullptr && !mArchiveManager->HasFile(identifier.Path + ".meta")) {
         SPDLOG_TRACE("Failed to load resource file at path {}", identifier.Path);
-        mResourceCache[identifier] = ResourceLoadError::NotFound;
+        const std::lock_guard<std::mutex> lock(mMutex);
+        StoreInCache(identifier, ResourceLoadError::NotFound);
         return nullptr;
     }
 
@@ -177,9 +178,9 @@ std::shared_ptr<IResource> ResourceManager::LoadResourceProcess(const ResourceId
 
         // Set the cache to the loaded resource
         if (resource != nullptr) {
-            mResourceCache[identifier] = resource;
+            StoreInCache(identifier, resource);
         } else {
-            mResourceCache[identifier] = ResourceLoadError::NotFound;
+            StoreInCache(identifier, ResourceLoadError::NotFound);
         }
     }
 
@@ -352,6 +353,23 @@ std::shared_ptr<std::vector<std::shared_ptr<IResource>>> ResourceManager::LoadRe
     return LoadResourcesAsync(filter, BS::pr::highest).get();
 }
 
+void ResourceManager::StoreInCache(const ResourceIdentifier& identifier,
+                                   std::variant<ResourceLoadError, std::shared_ptr<IResource>> value) {
+    auto [entry, added] = mResourceCache.try_emplace(identifier, value);
+    if (added || entry->second == value) {
+        return;
+    }
+    // Replacing an entry changes what its path loads and may free the old resource. A path that is not in any archive
+    // is stored as the same NotFound again on every try, which is why an equal value must not count.
+    entry->second.swap(value);
+    mCacheGeneration++;
+}
+
+void ResourceManager::DirtyResource(const std::shared_ptr<IResource>& resource) {
+    resource->Dirty();
+    mCacheGeneration++;
+}
+
 void ResourceManager::DirtyResources(const ResourceFilter& filter) {
     mThreadPool->submit_task([this, filter]() -> void {
         auto list = GetArchiveManager()->ListFiles(filter.IncludeMasks, filter.ExcludeMasks);
@@ -360,8 +378,7 @@ void ResourceManager::DirtyResources(const ResourceFilter& filter) {
             auto resource = GetCachedResource({ key, filter.Owner, filter.Parent });
             // If it's a resource, we will set the dirty flag, else we will just unload it.
             if (resource != nullptr) {
-                resource->Dirty();
-                mCacheGeneration++;
+                DirtyResource(resource);
             } else {
                 UnloadResource({ key, filter.Owner, filter.Parent });
             }
@@ -433,8 +450,7 @@ size_t ResourceManager::UnloadResource(const std::string& filePath) {
 
 void ResourceManager::CacheExternalResource(const std::string& filePath, std::shared_ptr<IResource> resource) {
     const std::lock_guard<std::mutex> lock(mMutex);
-    mResourceCache[{ filePath, mDefaultCacheOwner, mDefaultCacheArchive }] = resource;
-    mCacheGeneration++;
+    StoreInCache({ filePath, mDefaultCacheOwner, mDefaultCacheArchive }, resource);
 }
 
 bool ResourceManager::WriteResource(const ResourceIdentifier& identifier, const std::vector<uint8_t>& data,

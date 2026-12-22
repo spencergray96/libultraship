@@ -284,6 +284,14 @@ class ResourceManager {
     void DirtyResources(const std::string& searchMask);
 
     /**
+     * @brief Marks one loaded resource as dirty, so the next load of its path reads it again.
+     *
+     * Use this rather than IResource::Dirty() on its own, which GetCacheGeneration() cannot see.
+     * @param resource The resource; must not be nullptr.
+     */
+    void DirtyResource(const std::shared_ptr<IResource>& resource);
+
+    /**
      * @brief Marks as dirty all cached resources matching a filter.
      * @param filter ResourceFilter.
      */
@@ -431,6 +439,10 @@ class ResourceManager {
     std::shared_ptr<IResource> GetCachedResource(std::variant<ResourceLoadError, std::shared_ptr<IResource>> cacheLine);
 
   private:
+    // Every write of a cache entry, with mMutex held by the caller: moves mCacheGeneration when it replaces something.
+    void StoreInCache(const ResourceIdentifier& identifier,
+                      std::variant<ResourceLoadError, std::shared_ptr<IResource>> value);
+
     std::unordered_map<ResourceIdentifier, std::variant<ResourceLoadError, std::shared_ptr<IResource>>,
                        ResourceIdentifierHash>
         mResourceCache;

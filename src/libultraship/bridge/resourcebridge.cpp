@@ -142,7 +142,7 @@ void ResourceDirtyByName(const char* name) {
     auto resource = ResourceLoad(name);
 
     if (resource != nullptr) {
-        resource->Dirty();
+        Ship::Context::GetRawInstance()->GetResourceManager()->DirtyResource(resource);
     }
 }
 
@@ -150,7 +150,7 @@ void ResourceDirtyByCrc(uint64_t crc) {
     auto resource = ResourceLoad(crc);
 
     if (resource != nullptr) {
-        resource->Dirty();
+        Ship::Context::GetRawInstance()->GetResourceManager()->DirtyResource(resource);
     }
 }
 
