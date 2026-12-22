@@ -343,8 +343,9 @@ class ResourceManager {
     void SetAltAssetsEnabled(bool isEnabled);
 
     /**
-     * @brief A count of everything that can change which resource a path loads: a cached resource unloaded, marked
-     * dirty or replaced, and alt assets switched on or off.
+     * @brief A count of everything that can change which resource an already loaded path loads: a cached resource
+     * unloaded, marked dirty or replaced, an alt asset cached for the first time, and alt assets switched on or off.
+     * Adding an archive is not counted.
      *
      * A caller that loads the same paths over and over can remember what it got. Until this count moves the cache
      * still holds that resource, so a pointer into it stays valid and a new load would return the same one. Read it

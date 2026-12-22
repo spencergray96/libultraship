@@ -355,14 +355,24 @@ std::shared_ptr<std::vector<std::shared_ptr<IResource>>> ResourceManager::LoadRe
 
 void ResourceManager::StoreInCache(const ResourceIdentifier& identifier,
                                    std::variant<ResourceLoadError, std::shared_ptr<IResource>> value) {
+    // try_emplace adds the entry only if there is none, and returns where it is and whether it was added; the [a, b]
+    // form takes that pair apart, like destructuring.
     auto [entry, added] = mResourceCache.try_emplace(identifier, value);
-    if (added || entry->second == value) {
+    if (added) {
+        // A new path cannot change an answer already given, except an alt asset's: until it is cached, a plain path
+        // that is cached answers for it.
+        if (identifier.Path.starts_with(IResource::gAltAssetPrefix) &&
+            std::holds_alternative<std::shared_ptr<IResource>>(value)) {
+            mCacheGeneration++;
+        }
         return;
     }
     // Replacing an entry changes what its path loads and may free the old resource. A path that is not in any archive
     // is stored as the same NotFound again on every try, which is why an equal value must not count.
-    entry->second.swap(value);
-    mCacheGeneration++;
+    if (entry->second != value) {
+        entry->second.swap(value);
+        mCacheGeneration++;
+    }
 }
 
 void ResourceManager::DirtyResource(const std::shared_ptr<IResource>& resource) {
