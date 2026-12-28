@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <memory>
+#include <string>
 
 #if (__linux__)
 #include <csignal>
@@ -57,6 +58,13 @@ class CrashHandler {
     void RegisterCallback(CrashHandlerCallback callback);
 
     /**
+     * @brief Records the application name and log file that a crash during shutdown is reported with.
+     *
+     * Kept outside the Context, since such a crash can happen after the Context and the logger are destroyed.
+     */
+    static void SetReportTarget(const std::string& name, const std::string& logPath);
+
+    /**
      * @brief Appends @p str followed by a newline to the crash report buffer.
      * @param str Null-terminated string to append.
      */
@@ -69,8 +77,10 @@ class CrashHandler {
     void AppendStr(const char* str);
 
     /**
-     * @brief Writes platform-agnostic crash header information (OS, build info, etc.)
-     * to the report buffer.
+     * @brief Runs the application callback, then writes the report to the log.
+     *
+     * Goes through the logger while the Context has a crash handler. After that, the report is appended to the
+     * log file directly.
      */
     void PrintCommon();
 

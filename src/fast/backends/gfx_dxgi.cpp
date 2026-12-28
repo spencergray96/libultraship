@@ -373,6 +373,9 @@ static LRESULT CALLBACK gfx_dxgi_wnd_proc(HWND h_wnd, UINT message, WPARAM w_par
     }
     std::tuple<HMONITOR, RECT, BOOL> newMonitor;
     GfxWindowBackendDXGI* self = reinterpret_cast<GfxWindowBackendDXGI*>(GetWindowLongPtr(h_wnd, GWLP_USERDATA));
+    if (self == nullptr && message != WM_CREATE) {
+        return DefWindowProcW(h_wnd, message, w_param, l_param);
+    }
     switch (message) {
         case WM_CREATE: {
             LPCREATESTRUCT lpcs = reinterpret_cast<LPCREATESTRUCT>(l_param);
@@ -538,6 +541,10 @@ static BOOL CALLBACK WIN_ResourceNameCallback(HMODULE hModule, LPCTSTR lpType, L
 static uint64_t qpc_init, qpc_freq;
 
 GfxWindowBackendDXGI::~GfxWindowBackendDXGI() {
+    // The window outlives this object and still gets messages, so gfx_dxgi_wnd_proc must not find it any more.
+    if (h_wnd != nullptr) {
+        SetWindowLongPtr(h_wnd, GWLP_USERDATA, 0);
+    }
 }
 
 void GfxWindowBackendDXGI::Init(const char* game_name, const char* gfx_api_name, bool start_in_fullscreen,

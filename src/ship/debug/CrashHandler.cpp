@@ -2,6 +2,7 @@
 #include "ship/utils/StringHelper.h"
 #include "ship/debug/CrashHandler.h"
 #include "ship/Context.h"
+#include <cstdio>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -28,6 +29,39 @@ namespace Ship {
 #define WRITE_VAR_M(varName, varValue) \
     AppendStr(varName);                \
     AppendStr(varValue);
+
+// Plain arrays, so they are still readable while static objects are being destroyed.
+static char sReportName[128] = "The game";
+static char sReportLogPath[1024] = "";
+
+void CrashHandler::SetReportTarget(const std::string& name, const std::string& logPath) {
+    snprintf(sReportName, sizeof(sReportName), "%s", name.c_str());
+    snprintf(sReportLogPath, sizeof(sReportLogPath), "%s", logPath.c_str());
+}
+
+// The Context's crash handler, or nullptr once shutdown has destroyed it.
+static std::shared_ptr<CrashHandler> GetContextCrashHandler() {
+    Context* context = Context::GetRawInstance();
+    return context != nullptr ? context->GetCrashHandler() : nullptr;
+}
+
+// The handler to report a crash with. During shutdown that is a new one: it has no application callback, which
+// would read game state that is already freed.
+static std::shared_ptr<CrashHandler> GetReportingCrashHandler() {
+    std::shared_ptr<CrashHandler> crashHandler = GetContextCrashHandler();
+    if (crashHandler == nullptr) {
+        crashHandler = std::make_shared<CrashHandler>();
+        crashHandler->AppendLine("Crashed during shutdown");
+    }
+    return crashHandler;
+}
+
+static void CloseLogger() {
+    if (GetContextCrashHandler() != nullptr) {
+        Context::GetRawInstance()->GetLogger()->flush();
+        spdlog::shutdown();
+    }
+}
 
 bool CrashHandler::CheckStrLen(const char* str) {
     if (strlen(str) + mOutBuffersize >= gMaxBufferSize) {
@@ -69,7 +103,16 @@ void CrashHandler::PrintCommon() {
         mCallback(mOutBuffer.get(), &mOutBuffersize);
     }
 
-    SPDLOG_CRITICAL(mOutBuffer.get());
+    if (GetContextCrashHandler() != nullptr) {
+        SPDLOG_CRITICAL(mOutBuffer.get());
+        return;
+    }
+
+    FILE* log = fopen(sReportLogPath, "a");
+    if (log != nullptr) {
+        fprintf(log, "[critical] %s\n", mOutBuffer.get());
+        fclose(log);
+    }
 }
 
 #if defined(__linux__) && !defined(__ANDROID__)
@@ -138,7 +181,8 @@ void CrashHandler::PrintRegisters(ucontext_t* ctx) {
 }
 
 static void ErrorHandler(int sig, siginfo_t* sigInfo, void* data) {
-    std::shared_ptr<CrashHandler> crashHandler = Context::GetRawInstance()->GetCrashHandler();
+    const bool duringShutdown = GetContextCrashHandler() == nullptr;
+    std::shared_ptr<CrashHandler> crashHandler = GetReportingCrashHandler();
     char intToCharBuffer[16];
 
     std::array<void*, 4096> arr;
@@ -189,16 +233,17 @@ static void ErrorHandler(int sig, siginfo_t* sigInfo, void* data) {
         snprintf(intToCharBuffer, sizeof(intToCharBuffer), "%i ", (int)i);
         WRITE_VAR_LINE(crashHandler, intToCharBuffer, functionName.c_str());
     }
-    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, (Context::GetRawInstance()->GetName() + " has crashed").c_str(),
-                             (Context::GetRawInstance()->GetName() +
-                              " has crashed. Please upload the logs to the support channel in discord.")
-                                 .c_str(),
-                             nullptr);
+    const std::string title = std::string(sReportName) + " has crashed";
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, title.c_str(),
+                             (title + ". Please upload the logs to the support channel in discord.").c_str(), nullptr);
     free(symbols);
     crashHandler->PrintCommon();
 
-    Context::GetRawInstance()->GetLogger()->flush();
-    spdlog::shutdown();
+    if (duringShutdown) {
+        // exit() is already running.
+        _exit(1);
+    }
+    CloseLogger();
     exit(1);
 }
 
@@ -390,22 +435,20 @@ void CrashHandler::PrintStack(CONTEXT* ctx) {
         }
     }
     PrintCommon();
-    Context::GetRawInstance()->GetLogger()->flush();
-    spdlog::shutdown();
+    CloseLogger();
 #endif
 }
 
 extern "C" LONG WINAPI seh_filter(PEXCEPTION_POINTERS ex) {
     char exceptionString[20];
-    std::shared_ptr<CrashHandler> crashHandler = Context::GetRawInstance()->GetCrashHandler();
+    std::shared_ptr<CrashHandler> crashHandler = GetReportingCrashHandler();
 
     snprintf(exceptionString, std::size(exceptionString), "0x%x", ex->ExceptionRecord->ExceptionCode);
 
     WRITE_VAR_LINE(crashHandler, "Exception: ", exceptionString);
     crashHandler->PrintStack(ex->ContextRecord);
     MessageBoxA(nullptr,
-                (Context::GetRawInstance()->GetName() +
-                 " has crashed. Please upload the logs to the support channel in discord.")
+                (std::string(sReportName) + " has crashed. Please upload the logs to the support channel in discord.")
                     .c_str(),
                 "Crash", MB_OK | MB_ICONERROR);
 
@@ -443,7 +486,10 @@ CrashHandler::CrashHandler(CrashHandlerCallback callback) : CrashHandler() {
 }
 
 CrashHandler::~CrashHandler() {
-    SPDLOG_TRACE("destruct crash handler");
+    // One made to report a crash during shutdown can outlive the logger.
+    if (Context::GetRawInstance() != nullptr) {
+        SPDLOG_TRACE("destruct crash handler");
+    }
 }
 
 void CrashHandler::RegisterCallback(CrashHandlerCallback callback) {

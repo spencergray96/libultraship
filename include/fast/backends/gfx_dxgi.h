@@ -82,7 +82,7 @@ class GfxWindowBackendDXGI final : public GfxWindowBackend {
     void ApplyMaxFrameLatency(bool first);
     void ToggleBorderlessWindowFullScreen(bool enable, bool callCallback);
 
-    HWND h_wnd;
+    HWND h_wnd = nullptr;
     // These four only apply in windowed mode.
 
     HMODULE dxgi_module;

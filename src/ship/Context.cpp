@@ -31,9 +31,10 @@
 
 namespace Ship {
 std::unique_ptr<Context> Context::mContext;
+Context* Context::mRawContext = nullptr;
 
 Context* Context::GetRawInstance() {
-    return mContext.get();
+    return mRawContext;
 }
 
 void Context::DestroyInstance() {
@@ -66,6 +67,7 @@ Context::~Context() {
 #ifndef _DEBUG
     mLogThreadPool = nullptr;
 #endif
+    mRawContext = nullptr;
 }
 
 Context* Context::CreateInstance(const std::string& name, const std::string& shortName,
@@ -75,6 +77,7 @@ Context* Context::CreateInstance(const std::string& name, const std::string& sho
                                  std::shared_ptr<ControlDeck> controlDeck) {
     if (mContext == nullptr) {
         mContext = std::make_unique<Context>(name, shortName, configFilePath);
+        mRawContext = mContext.get();
         if (mContext->Init(archivePaths, validHashes, reservedThreadCount, audioSettings, window, controlDeck)) {
             return mContext.get();
         } else {
@@ -92,6 +95,7 @@ Context* Context::CreateUninitializedInstance(const std::string& name, const std
                                               const std::string& configFilePath) {
     if (mContext == nullptr) {
         mContext = std::make_unique<Context>(name, shortName, configFilePath);
+        mRawContext = mContext.get();
         return mContext.get();
     }
 
@@ -294,6 +298,7 @@ bool Context::InitCrashHandler() {
         return true;
     }
 
+    CrashHandler::SetReportTarget(GetName(), GetPathRelativeToAppDirectory("logs/" + GetName() + ".log"));
     mCrashHandler = std::make_shared<CrashHandler>();
 
     if (GetCrashHandler() == nullptr) {
