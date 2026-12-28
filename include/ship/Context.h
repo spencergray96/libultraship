@@ -48,7 +48,8 @@ class Context {
     /**
      * @brief Returns the currently active global Context instance.
      * @return Raw pointer to the Context. This should not be considered shared and should be considered invalid
-     * once the scope ends.
+     * once the scope ends. nullptr before the Context is created and once it has been destroyed, which is safe
+     * to test from the destructor of a static object.
      */
     static Context* GetRawInstance();
     static void DestroyInstance();
@@ -271,6 +272,9 @@ class Context {
 
   private:
     static std::unique_ptr<Context> mContext;
+    // What GetRawInstance returns. Separate from mContext, whose own destructor leaves it dangling at exit; a plain
+    // pointer has no destructor, so it still reads nullptr then.
+    static Context* mRawContext;
 
     std::shared_ptr<spdlog::logger> mLogger;
     // We only need the spdlog threadpool on release builds because of the async logger.

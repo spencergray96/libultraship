@@ -57,14 +57,15 @@ ResourceFactoryXMLVertexV0::ReadResource(std::shared_ptr<Ship::File> file,
             data.v.ob[0] = child->IntAttribute("X");
             data.v.ob[1] = child->IntAttribute("Y");
             data.v.ob[2] = child->IntAttribute("Z");
-            // An archive vertex may carry wind (sturdy-bassoon#209 W1) or a wobble (#216 W): its Flag
-            // attribute, kept only in one of the two forms (fast/StaticMeshCache.h,
-            // STATIC_BAKE_WIND_FLAG_* and STATIC_BAKE_WOBBLE_FLAG_*). The wobble form takes bits 8-13
+            // An archive vertex may carry wind (sturdy-bassoon#209 W1), a wobble (#216 W) or cloth (#359): its Flag
+            // attribute, kept only in one of the three forms (fast/StaticMeshCache.h,
+            // STATIC_BAKE_WIND_FLAG_*, _WOBBLE_FLAG_* and _CLOTH_FLAG_*). The wobble form takes bits 8-13
             // too, the depth (#222). Any other value loads as 0, as every flag did before: an archive
             // from another tool bends or fades only if it writes a form itself.
             const unsigned int flag = child->UnsignedAttribute("Flag", 0);
             data.v.flag = flag <= 0xFFFF && (StaticBakeWindCode((uint16_t)flag) != 0 ||
-                                             StaticBakeWobbleCode((uint16_t)flag) != 0)
+                                             StaticBakeWobbleCode((uint16_t)flag) != 0 ||
+                                             StaticBakeClothCode((uint16_t)flag) != 0)
                               ? (uint16_t)flag
                               : 0;
             data.v.tc[0] = child->IntAttribute("S");
