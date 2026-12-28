@@ -243,7 +243,8 @@ struct LoadedVertex {
     int8_t normal[3];
     // Wind in the replay (sturdy-bassoon#209 W1): the wind code (StaticBakeWindCode) a record pass
     // carries into the recording's w, 0 for a vertex without wind and outside a record pass.
-    uint16_t windCode;
+    // In a skinned list's record pass it is the vertex's slot and cloth instead (StaticBakeSkinCode, #331, #359).
+    uint32_t windCode;
     // Wobble in the replay (sturdy-bassoon#216 W): the wobble code (StaticBakeWobbleCode), 0 for a vertex
     // that does not wobble or while nothing decodes it. A record pass carries it into the recording's w;
     // anything drawn now multiplies every alpha input by `wobbleFactor`, which GfxSpVertex worked out.
@@ -618,6 +619,18 @@ class Interpreter {
         float b[4]{};
         float lineScale = 0.0f; // |b.xyz|: the length a vertex with its own line bends by
     } mWind;
+    // Cloth (sturdy-bassoon#359), kept the same way: the frame's vectors in world space, and the inverse of the 3x3 of
+    // the modelview they were last used under, which brings a world-space bend back to the vertex's own space.
+    struct {
+        bool valid = false;
+        bool bends = false; // false under a matrix that cannot be inverted
+        uint32_t generation = 0;
+        float modelview[4][4]{};
+        float inverse[3][3]{};
+        float k[4]{};
+        float b[4]{};
+    } mCloth;
+    void BendForCloth(float ob[3], uint16_t code);
     GfxWindowBackend* mWapi = nullptr;
     GfxRenderingAPI* mRapi = nullptr;
     std::shared_ptr<GfxDebugger> mGfxDebugger;

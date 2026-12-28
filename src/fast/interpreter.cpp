@@ -2019,6 +2019,51 @@ static bool WriteSkyFogPpm(const std::string& path, const std::vector<uint8_t>& 
     return fclose(f) == 0 && ok;
 }
 
+#ifdef ENABLE_STATIC_BAKE
+// Cloth on a character (sturdy-bassoon#359, StaticMeshCache.h): the replay shader's bend, made in world space and
+// brought back through the modelview, so everything after reads one bent object-space position, as wind's does.
+void Interpreter::BendForCloth(float ob[3], uint16_t code) {
+    const float(*mv)[4] = mRsp->modelview_matrix_stack[mRsp->modelview_matrix_stack_size - 1];
+    if (!mCloth.valid || mCloth.generation != gStaticBakeWindGeneration ||
+        memcmp(mCloth.modelview, mv, sizeof(mCloth.modelview)) != 0) {
+        static const float kIdentity[4][4] = { { 1, 0, 0, 0 }, { 0, 1, 0, 0 }, { 0, 0, 1, 0 }, { 0, 0, 0, 1 } };
+        if (!mCloth.valid || mCloth.generation != gStaticBakeWindGeneration) {
+            StaticBakeWindVectors(kIdentity, mCloth.k, mCloth.b, true);
+        }
+        memcpy(mCloth.modelview, mv, sizeof(mCloth.modelview));
+        mCloth.generation = gStaticBakeWindGeneration;
+        mCloth.valid = true;
+        const double c00 = (double)mv[1][1] * mv[2][2] - (double)mv[1][2] * mv[2][1];
+        const double c01 = (double)mv[1][2] * mv[2][0] - (double)mv[1][0] * mv[2][2];
+        const double c02 = (double)mv[1][0] * mv[2][1] - (double)mv[1][1] * mv[2][0];
+        const double det = mv[0][0] * c00 + mv[0][1] * c01 + mv[0][2] * c02;
+        mCloth.bends = std::fabs(det) > 1e-12; // a label collapsed to a point (a faded face) bends nothing
+        if (mCloth.bends) {
+            for (int i = 0; i < 3; i++) {
+                for (int j = 0; j < 3; j++) {
+                    const int a = (j + 1) % 3, c = (j + 2) % 3, p = (i + 1) % 3, q = (i + 2) % 3;
+                    mCloth.inverse[i][j] =
+                        (float)(((double)mv[a][p] * mv[c][q] - (double)mv[a][q] * mv[c][p]) / det);
+                }
+            }
+        }
+    }
+    if (!mCloth.bends) {
+        return;
+    }
+    float world[3], bent[3];
+    for (int c = 0; c < 3; c++) {
+        world[c] = bent[c] = ob[0] * mv[0][c] + ob[1] * mv[1][c] + ob[2] * mv[2][c] + mv[3][c];
+    }
+    StaticBakeClothBend(bent, code, mv[0], mv[2], mCloth.k, mCloth.b);
+    for (int c = 0; c < 3; c++) {
+        for (int i = 0; i < 3; i++) {
+            ob[c] += (bent[i] - world[i]) * mCloth.inverse[i][c];
+        }
+    }
+}
+#endif
+
 void Interpreter::GfxSpVertex(size_t n_vertices, size_t dest_index, const F3DVtx* vertices, bool archiveFlags) {
 #ifdef ENABLE_STATIC_BAKE
     // Wind in the replay (sturdy-bassoon#209 W1). Only an archive's vertices are decoded (the guard:
@@ -2084,9 +2129,16 @@ void Interpreter::GfxSpVertex(size_t n_vertices, size_t dest_index, const F3DVtx
                 }
             }
         }
+        const uint16_t cloth = windDecode ? StaticBakeClothCode(v->flag) : (uint16_t)0;
+        if (cloth != 0 && windBend) {
+            windVertices++;
+            BendForCloth(ob, cloth);
+        }
         if (gStaticBakeSkinRecording) {
-            // sturdy-bassoon#331: the recording's w carries the vertex's palette slot where wind's code rides.
-            d->windCode = gStaticBakeSkinSlot;
+            // sturdy-bassoon#331: the recording's w carries the vertex's palette slot where wind's code rides, and
+            // its cloth with it (#359).
+            d->windCode = StaticBakeSkinCode(gStaticBakeSkinSlot, cloth);
+            windVertices += d->windCode >= STATIC_BAKE_SKIN_CLOTH_CODE_BASE ? 1 : 0;
             d->wobbleCode = 0;
         }
 #endif
@@ -2783,7 +2835,7 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
         // shader to bend it. Every other vertex records exactly the w it did before wind existed.
         // The wobble (#216 W) rides the same way with its own codes, above every wind code; a vertex
         // carries one or the other (StaticBakeWobbleCode refuses a flag with wind's bit).
-        const uint16_t wCode = v_arr[i]->windCode != 0 ? v_arr[i]->windCode : v_arr[i]->wobbleCode;
+        const uint32_t wCode = v_arr[i]->windCode != 0 ? v_arr[i]->windCode : v_arr[i]->wobbleCode;
         if (bakeRecording && !is_rect && wCode != 0) {
             mBufVbo[mBufVboLen++] = (bakeLit ? STATIC_BAKE_LIT_W : w) + STATIC_BAKE_WIND_W_SCALE * (float)wCode;
         } else {

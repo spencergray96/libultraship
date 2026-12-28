@@ -597,7 +597,9 @@ void Replay(Interpreter* gfx, Entry& e) {
     // gets them; every other list keeps them at 0, so its buffer is exactly what it was without wind.
     if (e.windTris != 0 && gStaticBakeWindOn && gfx->mRsp->modelview_matrix_stack_size > 0) {
         const float(*mv)[4] = gfx->mRsp->modelview_matrix_stack[gfx->mRsp->modelview_matrix_stack_size - 1];
-        StaticBakeWindVectors(mv, anim.windK, anim.windB, false);
+        // A skinned list's cloth (#359) bends in world space, after its vertices' own matrices.
+        static const float kIdentity[4][4] = { { 1, 0, 0, 0 }, { 0, 1, 0, 0 }, { 0, 0, 1, 0 }, { 0, 0, 0, 1 } };
+        StaticBakeWindVectors(e.skinned ? kIdentity : mv, anim.windK, anim.windB, false);
         sWindNow.replayEntries++;
     }
     // Wobble (#216 W): the frame's cycle and strength, for a list that recorded a wobble vertex only;
@@ -1301,9 +1303,16 @@ void StaticBakeCaptureFlush(Interpreter* gfx) {
     e->staging.insert(e->staging.end(), gfx->mBufVbo, gfx->mBufVbo + gfx->mBufVboLen);
     e->totalTris += gfx->mBufVboNumTris;
     // The triangles that sway (#209 W1): a corner's w (its fourth float) carries its wind code.
-    // (A skinned list's w carries a slot there instead, sturdy-bassoon#331: nothing of it sways or fades.)
-    for (size_t t = 0; t < (e->skinned ? 0 : gfx->mBufVboNumTris); t++) {
+    // (A skinned list's w carries a slot there instead, sturdy-bassoon#331: only its cloth sways, #359, and nothing fades.)
+    for (size_t t = 0; t < gfx->mBufVboNumTris; t++) {
         const float* tri = gfx->mBufVbo + t * 3 * floatsPerVertex;
+        if (e->skinned) {
+            const float from = STATIC_BAKE_WIND_W_SCALE * (float)STATIC_BAKE_SKIN_CLOTH_CODE_BASE;
+            if (tri[3] >= from || tri[floatsPerVertex + 3] >= from || tri[2 * floatsPerVertex + 3] >= from) {
+                e->windTris++;
+            }
+            continue;
+        }
         if (RecordedWeighted(tri[3]) || RecordedWeighted(tri[floatsPerVertex + 3]) ||
             RecordedWeighted(tri[2 * floatsPerVertex + 3])) {
             e->windTris++;
@@ -1583,6 +1592,22 @@ void StaticBakeWindLine(uint32_t line, float out[3]) {
     out[0] = sinf(a);
     out[1] = 0.0f;
     out[2] = cosf(a);
+}
+
+void StaticBakeClothBend(float world[3], uint16_t code, const float r0[3], const float r2[3], const float k[4],
+                         const float b[4]) {
+    const float wt = (float)(code & STATIC_BAKE_CLOTH_FLAG_WEIGHT_MASK) * (1.0f / 127.5f);
+    const float a = (float)(code >> 8) * ((float)kTau / (float)STATIC_BAKE_CLOTH_DIRECTIONS);
+    const float outX = sinf(a) * r0[0] + cosf(a) * r2[0];
+    const float outZ = sinf(a) * r0[2] + cosf(a) * r2[2];
+    const float len = sqrtf(outX * outX + outZ * outZ);
+    if (!(len > 1e-9f)) {
+        return; // its way out is straight up or down: nowhere level to go
+    }
+    const float swing = sqrtf(b[0] * b[0] + b[1] * b[1] + b[2] * b[2]) * wt *
+                        (1.0f + sinf(k[0] * world[0] + k[1] * world[1] + k[2] * world[2] + k[3] + b[3] * wt));
+    world[0] += outX / len * swing;
+    world[2] += outZ / len * swing;
 }
 
 void StaticBakeNoteWindVertices(uint32_t n) {

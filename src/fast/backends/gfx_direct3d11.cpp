@@ -1137,8 +1137,11 @@ static bool StaticBakePatchSource(std::string& src, bool hasFog, uint8_t shadeMa
     // A skinned list (sturdy-bassoon#335): the block, StaticBakeSkin member for member, the poses, and the slot's
     // matrix as Interpreter::PaletteMatrix builds it, in its order: each of the slot's three rows blended between
     // the two poses, the 3x4 they make times the base, every element rounded to s15.16 as a matrix load is. The slot
-    // is the code a recorded w carries, where a room's vertex carries a wind code. The four rows out are the
+    // is the code a recorded w carries, where a room's vertex carries a wind code; a cloth vertex's code holds its
+    // slot and its cloth, above every slot (StaticBakeSkinCode, sturdy-bassoon#359). The four rows out are the
     // modelview's, so a vertex is x * r0 + y * r1 + z * r2 + r3.
+    const std::string clothFrom = std::to_string(STATIC_BAKE_SKIN_CLOTH_CODE_BASE) + "u";
+    const std::string clothSlots = std::to_string(STATIC_BAKE_SKIN_CLOTH_SLOTS) + "u";
     if (skinned) {
         cb += "cbuffer StaticBakeSkinCB : register(b";
         cb += std::to_string(STATIC_BAKE_SKIN_CB_SLOT);
@@ -1153,7 +1156,10 @@ static bool StaticBakePatchSource(std::string& src, bool hasFog, uint8_t shadeMa
               std::to_string(STATIC_BAKE_SKIN_POSE_SLOT) +
               ");\n\n"
               "void StaticBakeSkinRows(float w, out float3 r0, out float3 r1, out float3 r2, out float3 r3) {\n"
-              "    uint s = 3 * (uint)floor(w * 0.25);\n"
+              "    uint code = (uint)floor(w * 0.25);\n"
+              "    uint s = 3 * (code < " +
+              clothFrom + " ? code : (code - " + clothFrom + ") % " + clothSlots +
+              ");\n"
               "    float4 o0 = uSkinPoses.Load(uSkinPrevRow + s);\n"
               "    float4 o1 = uSkinPoses.Load(uSkinPrevRow + s + 1);\n"
               "    float4 o2 = uSkinPoses.Load(uSkinPrevRow + s + 2);\n"
@@ -1309,12 +1315,32 @@ static bool StaticBakePatchSource(std::string& src, bool hasFog, uint8_t shadeMa
                           "    result.position = float4(bakeClip.x, bakeClip.y, "
                           "(bakeClip.z + bakeClip.w) * 0.5, bakeClip.w);";
     if (skinned) {
-        // No bend: the code in w is the slot. The position goes through the slot's rows to world space, which is
-        // what the fog below reads as bakePos (Replay hands a skinned list the identity for uFogEdgeModel).
+        // The code in w is the slot. The position goes through the slot's rows to world space, which is what the fog
+        // below reads as bakePos (Replay hands a skinned list the identity for uFogEdgeModel). A cloth vertex
+        // (sturdy-bassoon#359) then billows out from the body: StaticBakeClothBend, the interpreter's, on the wind
+        // vectors Replay worked out for the identity.
+        static_assert(STATIC_BAKE_CLOTH_DIRECTIONS == 16, "the bend below splits the circle into 16 ways out");
         posCode = "float3 skinR0, skinR1, skinR2, skinR3;\n"
                   "    StaticBakeSkinRows(position.w, skinR0, skinR1, skinR2, skinR3);\n"
                   "    precise float3 bakePos = position.x * skinR0 + position.y * skinR1 + position.z * skinR2 + "
                   "skinR3;\n"
+                  "    uint bakeCode = (uint)floor(position.w * 0.25);\n"
+                  "    if (bakeCode >= " +
+                  clothFrom +
+                  ") {\n"
+                  "        uint bakeCloth = (bakeCode - " +
+                  clothFrom + ") / " + clothSlots +
+                  ";\n"
+                  "        float bakeWt = (float)(bakeCloth % 256u) * (1.0 / 127.5);\n"
+                  "        float bakeA = (float)(bakeCloth / 256u) * (6.28318531 / 16.0);\n"
+                  "        float2 bakeOut = sin(bakeA) * skinR0.xz + cos(bakeA) * skinR2.xz;\n"
+                  "        float bakeLen = length(bakeOut);\n"
+                  "        if (bakeLen > 1.0e-9) {\n"
+                  "            float bakeSwing = length(uWindB.xyz) * bakeWt * (1.0 + sin(dot(uWindK.xyz, bakePos) + "
+                  "uWindK.w + uWindB.w * bakeWt));\n"
+                  "            bakePos.xz += bakeOut / bakeLen * bakeSwing;\n"
+                  "        }\n"
+                  "    }\n"
                   "    float4 bakeClip = mul(float4(bakePos, 1.0), uMVP);\n"
                   "    result.position = float4(bakeClip.x, bakeClip.y, "
                   "(bakeClip.z + bakeClip.w) * 0.5, bakeClip.w);";

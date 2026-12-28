@@ -441,6 +441,53 @@ static_assert(STATIC_BAKE_WOBBLE_W_CODE_BASE > 0x7FFF, "every wind code (1-32767
 static_assert(STATIC_BAKE_WOBBLE_W_CODE_BASE + 0x3FFF <= 0xFFFF && 2 + 4 * (STATIC_BAKE_WOBBLE_W_CODE_BASE + 0x3FFF) < (1u << 24),
               "every wobble code (#222's depths included) fits a uint16_t and its w is a whole number exact in a float");
 
+// ---------------------------------------------------------------------------
+// Cloth on a character (sturdy-bassoon#359)
+//
+// A limb NPC's cape, or any part of it marked as cloth, billows out from the body it hangs on: in world space, after
+// the vertex's label matrix, by
+//
+//   out x amplitude x wt x (1 + sin(2 pi f t - K . world + ripple x wt))
+//
+// where `out` is the vertex's own way out turned by its matrix and laid level, and the rest is the frame's wind
+// (StaticBakeWind: its amplitude, wave and clock, so wind off holds cloth still too). It never swings below 0, so the
+// cloth is never pushed into the body, whichever way the wearer faces the wind.
+//
+// THE CARRIER is Vtx_t.flag, in the form both marks above leave free:
+//   bits 13-15  001: STATIC_BAKE_CLOTH_FLAG_MARK (12 is 0)
+//   bits 8-11   the way out, d: d x 22.5 degrees from +z towards +x in the vertex's own space (8 is -z, an NPC's back)
+//   bits 0-7    the weight q, 1-255: wt = q / 127.5, so 127.5 is the full swing and 255 twice it
+// A baked skinned list bends it in the vertex stage; the interpreter bends it the same way (ClothBend). A list baked
+// WITHOUT skinning draws it still: cloth belongs to a limb list.
+// ---------------------------------------------------------------------------
+constexpr uint16_t STATIC_BAKE_CLOTH_FLAG_MARK = 0x2000;
+constexpr uint16_t STATIC_BAKE_CLOTH_FLAG_FORM_MASK = 0xF000;
+constexpr uint16_t STATIC_BAKE_CLOTH_FLAG_WEIGHT_MASK = 0x00FF;
+constexpr int STATIC_BAKE_CLOTH_DIRECTIONS = 16;
+
+// The cloth a flag carries, q + 256 x d; 0 for none.
+constexpr uint16_t StaticBakeClothCode(uint16_t flag) {
+    return ((flag & STATIC_BAKE_CLOTH_FLAG_FORM_MASK) == STATIC_BAKE_CLOTH_FLAG_MARK &&
+            (flag & STATIC_BAKE_CLOTH_FLAG_WEIGHT_MASK) != 0)
+               ? (uint16_t)(flag & ~STATIC_BAKE_CLOTH_FLAG_FORM_MASK)
+               : (uint16_t)0;
+}
+// A skinned recording's w carries the slot where wind's code rides (#331). A cloth vertex's code is this base, above
+// every slot, plus slot + SLOTS x cloth. A cloth vertex past SLOTS records its slot alone and draws still
+// (limb_pack.py refuses to build one).
+constexpr uint32_t STATIC_BAKE_SKIN_CLOTH_CODE_BASE = 65536;
+constexpr uint32_t STATIC_BAKE_SKIN_CLOTH_SLOTS = 1000;
+constexpr uint32_t StaticBakeSkinCode(uint16_t slot, uint16_t cloth) {
+    return cloth != 0 && slot < STATIC_BAKE_SKIN_CLOTH_SLOTS
+               ? STATIC_BAKE_SKIN_CLOTH_CODE_BASE + slot + STATIC_BAKE_SKIN_CLOTH_SLOTS * cloth
+               : slot;
+}
+static_assert(StaticBakeClothCode(0x28FF) == 0x08FF && StaticBakeWindCode(0x28FF) == 0 && StaticBakeWobbleCode(0x28FF) == 0,
+              "cloth's form is neither wind's nor the wobble's");
+static_assert(StaticBakeClothCode(0xA8FF) == 0 && StaticBakeClothCode(0x68FF) == 0, "and theirs are not cloth's");
+static_assert(2 + 4 * StaticBakeSkinCode(STATIC_BAKE_SKIN_CLOTH_SLOTS - 1, 0x0FFF) < (1u << 24),
+              "every cloth code's w is a whole number exact in a float");
+
 // The frame's wobble. The defaults are the owner's pick on the #216 W bench.
 struct StaticBakeWobble {
     float strength = 0.5f; // 0-1: how far alpha falls at the bottom of the cycle; 0 fades nothing
@@ -574,6 +621,10 @@ void StaticBakeWindVectors(const float mv[4][4], float k[4], float b[4], bool fr
 // The unit bend direction of a vertex's line (1-127), as the replay shader computes it:
 // (sin a, 0, cos a) with a = (line - 1) x pi / 127.
 void StaticBakeWindLine(uint32_t line, float out[3]);
+// Cloth (#359): where a vertex at `world` moves to. `code` is its StaticBakeClothCode, r0 and r2 the first and third rows
+// of the matrix that put it there (its own x and z axes in the world), k and b StaticBakeWindVectors' for the identity.
+void StaticBakeClothBend(float world[3], uint16_t code, const float r0[3], const float r2[3], const float k[4],
+                         const float b[4]);
 // From GfxSpVertex: in a record pass, `n` weighted vertices were loaded into the list being recorded;
 // otherwise, `n` weighted vertices were bent on the CPU.
 void StaticBakeNoteWindVertices(uint32_t n);
