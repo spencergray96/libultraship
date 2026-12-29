@@ -20,4 +20,13 @@ struct MtxPalette {
     float t;           // 0 = prev, 1 = now
 };
 
+// What the matrix loads worked out from Interpreter::mMtxRuns came to (sturdy-bassoon#342). The port zeroes it.
+struct MtxRunStats {
+    uint64_t derived = 0;  // matrices worked out from a run
+    uint64_t missing = 0;  // loads from the range that no run holds: drawn collapsed to a point. Must stay 0
+    uint64_t verified = 0; // of the derived, those compared with a written matrix (mMtxRunsVerify)
+    uint64_t bad = 0;      // of those, the ones that differed in any bit. Must stay 0
+};
+extern MtxRunStats gMtxRunStats;
+
 } // namespace Fast

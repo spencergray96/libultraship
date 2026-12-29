@@ -683,9 +683,21 @@ class Interpreter {
     // Which set of poses mMtxPalettes points into (sturdy-bassoon#335): the same id for every frame whose palettes read
     // the same recorded poses, so a skinned replay uploads them once a set, not once a frame. 0: none.
     uint64_t mMtxPaletteSetId = 0;
+    // Runs of matrices the display list addresses and nobody wrote (sturdy-bassoon#342): addresses handed out from
+    // [mMtxRunsBegin, mMtxRunsEnd), which stands for matrices and holds none. A load from there that mMtxPalettes and
+    // the replacements leave to memory is worked out from mMtxRuns instead: the tick's own poses, sorted by dest, one
+    // for every address handed out this tick. The matrix is bit for bit the one the port would have written. Set by the
+    // port before each DrawAndRunGraphicsCommands call; Run clears the runs, not the range.
+    const MtxPalette* mMtxRuns = nullptr;
+    size_t mMtxRunCount = 0;
+    uintptr_t mMtxRunsBegin = 0;
+    uintptr_t mMtxRunsEnd = 0;
+    // For tests: the port wrote the matrices there too, so each one worked out is compared with the one in memory.
+    bool mMtxRunsVerify = false;
 
   private:
-    bool PaletteMatrix(const int32_t* addr, float matrix[4][4]) const;
+    static bool PaletteMatrix(const MtxPalette* palettes, size_t count, const int32_t* addr, float matrix[4][4]);
+    void UnwrittenMatrix(const int32_t* addr, float matrix[4][4]) const;
 };
 
 void gfx_set_target_ucode(UcodeHandlers ucode);

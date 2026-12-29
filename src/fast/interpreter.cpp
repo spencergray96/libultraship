@@ -1701,15 +1701,51 @@ void Interpreter::CalculateNormalDir(const F3DLight_t* light, float coeffs[3]) {
     Interpreter::NormalizeVector(coeffs);
 }
 
-// The matrix a palette gives `addr` this frame (MtxPalette.h, sturdy-bassoon#331): false when no run holds it.
+// A matrix as the display list holds it, out of memory.
+static void ReadMatrix(const int32_t* addr, float matrix[4][4]) {
+#ifndef GBI_FLOATS
+    // Original GBI where fixed point matrices are used
+    for (int i = 0; i < 4; i++) {
+        for (int j = 0; j < 4; j += 2) {
+            int32_t int_part = addr[i * 2 + j / 2];
+            uint32_t frac_part = addr[8 + i * 2 + j / 2];
+            matrix[i][j] = (int32_t)((int_part & 0xffff0000) | (frac_part >> 16)) / 65536.0f;
+            matrix[i][j + 1] = (int32_t)((int_part << 16) | (frac_part & 0xffff)) / 65536.0f;
+        }
+    }
+#else
+    // For a modified GBI where fixed point values are replaced with floats
+    memcpy(matrix, addr, sizeof(float) * 16);
+#endif
+}
+
+MtxRunStats gMtxRunStats;
+
+// The matrix at an address nobody wrote (mMtxRuns, sturdy-bassoon#342).
+void Interpreter::UnwrittenMatrix(const int32_t* addr, float matrix[4][4]) const {
+    if (!PaletteMatrix(mMtxRuns, mMtxRunCount, addr, matrix)) {
+        gMtxRunStats.missing++;
+        memset(matrix, 0, sizeof(float) * 16);
+        return;
+    }
+    gMtxRunStats.derived++;
+    if (mMtxRunsVerify) {
+        float written[4][4];
+        ReadMatrix(addr, written);
+        gMtxRunStats.verified++;
+        gMtxRunStats.bad += memcmp(written, matrix, sizeof(written)) != 0 ? 1 : 0;
+    }
+}
+
+// The matrix a palette gives `addr` (MtxPalette.h, sturdy-bassoon#331): false when no run holds it.
 // Rounded to s15.16 as a replacement is, so the two routes load the same numbers.
-bool Interpreter::PaletteMatrix(const int32_t* addr, float matrix[4][4]) const {
+bool Interpreter::PaletteMatrix(const MtxPalette* palettes, size_t count, const int32_t* addr, float matrix[4][4]) {
     const uintptr_t a = (uintptr_t)addr;
     size_t lo = 0;
-    size_t hi = mMtxPaletteCount;
+    size_t hi = count;
     while (lo < hi) { // the last run starting at or before a
         const size_t mid = (lo + hi) / 2;
-        if ((uintptr_t)mMtxPalettes[mid].dest <= a) {
+        if ((uintptr_t)palettes[mid].dest <= a) {
             lo = mid + 1;
         } else {
             hi = mid;
@@ -1718,7 +1754,7 @@ bool Interpreter::PaletteMatrix(const int32_t* addr, float matrix[4][4]) const {
     if (lo == 0) {
         return false;
     }
-    const MtxPalette& p = mMtxPalettes[lo - 1];
+    const MtxPalette& p = palettes[lo - 1];
     const uintptr_t off = a - (uintptr_t)p.dest;
     if (off >= (uintptr_t)p.count * sizeof(Mtx) || off % sizeof(Mtx) != 0) {
         return false;
@@ -1761,7 +1797,8 @@ void Interpreter::GfxSpMatrix(uint8_t parameters, const int32_t* addr) {
 #endif
     float matrix[4][4];
 
-    if (mMtxPaletteCount != 0 && !mMtxPalettesSkinOnly && PaletteMatrix(addr, matrix)) {
+    if (mMtxPaletteCount != 0 && !mMtxPalettesSkinOnly &&
+        PaletteMatrix(mMtxPalettes, mMtxPaletteCount, addr, matrix)) {
     } else if (auto it = mCurMtxReplacements->find((Mtx*)addr); it != mCurMtxReplacements->end()) {
         for (int i = 0; i < 4; i++) {
             for (int j = 0; j < 4; j++) {
@@ -1770,21 +1807,10 @@ void Interpreter::GfxSpMatrix(uint8_t parameters, const int32_t* addr) {
                 matrix[i][j] = as_int * (1.0f / 65536.0f);
             }
         }
+    } else if ((uintptr_t)addr >= mMtxRunsBegin && (uintptr_t)addr < mMtxRunsEnd) {
+        UnwrittenMatrix(addr, matrix);
     } else {
-#ifndef GBI_FLOATS
-        // Original GBI where fixed point matrices are used
-        for (int i = 0; i < 4; i++) {
-            for (int j = 0; j < 4; j += 2) {
-                int32_t int_part = addr[i * 2 + j / 2];
-                uint32_t frac_part = addr[8 + i * 2 + j / 2];
-                matrix[i][j] = (int32_t)((int_part & 0xffff0000) | (frac_part >> 16)) / 65536.0f;
-                matrix[i][j + 1] = (int32_t)((int_part << 16) | (frac_part & 0xffff)) / 65536.0f;
-            }
-        }
-#else
-        // For a modified GBI where fixed point values are replaced with floats
-        memcpy(matrix, addr, sizeof(matrix));
-#endif
+        ReadMatrix(addr, matrix);
     }
 
     const int8_t mtx_projection = get_attr(MTX_PROJECTION);
@@ -6271,6 +6297,8 @@ void Interpreter::Run(Gfx* commands, const std::unordered_map<Mtx*, MtxF>& mtx_r
     // sturdy-bassoon#331: a frame's palettes are that frame's only (interpreter.h).
     mMtxPalettes = nullptr;
     mMtxPaletteCount = 0;
+    mMtxRuns = nullptr;
+    mMtxRunCount = 0;
 }
 
 void Interpreter::EndFrame() {
