@@ -238,7 +238,8 @@ class GfxRenderingAPIDX11 final : public GfxRenderingAPI {
     // edgeTwin (sturdy-bassoon#230): the edge twin, whose vertex stage also outputs the boundary fog term to the edge
     // layer's pixel stage, from the same recorded stream.
     struct ShaderProgramD3D11* LookupOrCreateStaticShader(struct ShaderProgramD3D11* base, uint8_t shadeMask,
-                                                          bool edgeTwin = false, bool skinned = false);
+                                                          bool edgeTwin = false, bool skinned = false,
+                                                          bool smoothShade = false);
 
     HMODULE mDX11Module;
 
@@ -316,7 +317,8 @@ class GfxRenderingAPIDX11 final : public GfxRenderingAPI {
     // insertions.
     // Keyed by the edge twin flag too (sturdy-bassoon#230).
     // And by the skinned flag (sturdy-bassoon#331): a skinned list's twin reads a palette.
-    std::map<std::tuple<uint64_t, uint32_t, uint8_t, bool, bool>, struct ShaderProgramD3D11> mStaticShaderPool;
+    // And by the smooth-shade flag, last (sturdy-bassoon#360): a rocking boat's twin dithers its light.
+    std::map<std::tuple<uint64_t, uint32_t, uint8_t, bool, bool, bool>, struct ShaderProgramD3D11> mStaticShaderPool;
     // The palette the next baked draws read (SetStaticBakeSkin), its block and what the block holds; and the
     // poses (UploadStaticBakeSkinPoses), a dynamic buffer of float4s that grows to the largest set sent.
     const StaticBakeSkin* mStaticSkin = nullptr;

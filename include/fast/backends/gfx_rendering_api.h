@@ -136,7 +136,7 @@ struct StaticBakeUniforms {
     float fogMul;          // RSP fog_mul, as G_MW_FOG left it
     float fogOffset;       // RSP fog_offset
     uint32_t numDirLights; // RSP current_num_lights - 1 (the last light is the ambient one)
-    float pad;
+    float smoothShade;     // 1 for a smooth-shade list (StaticBakeSetSmoothShade, sturdy-bassoon#360), else 0
     // The light state GfxSpVertex would have lit a vertex with, in the same units it uses:
     // colours are the lights' 0..255 bytes, and each direction is CalculateNormalDir's output - the
     // light's direction in the display list's object space, normalised. Only xyz / rgb are read.

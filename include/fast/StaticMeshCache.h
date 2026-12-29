@@ -95,6 +95,18 @@ void StaticBakeRegister(const void* displayList);
 // alone. Unknown keys are a no-op.
 void StaticBakeForget(const void* displayList);
 
+// Smooth shade (sturdy-bassoon#360), for a registered list whose model turns slowly under the light. The plain replay
+// cuts a vertex's light to a whole level of 255, as the interpreter does, so a flat face drawn in one colour steps by
+// a whole level at once. A smooth list's replay keeps the exact light and dithers the pixel instead, so a face
+// changes a few pixels at a time. Off for every list until the host asks; unknown keys are a no-op.
+void StaticBakeSetSmoothShade(const void* displayList, bool on);
+
+// The scene's sun and moon before the N64 light's rounding to whole 120ths, which turns them in half-degree notches.
+// A smooth list takes one in place of a light within a rounding of it. `dirs` is count x 3, in the light's own units;
+// count 0 clears them.
+constexpr int STATIC_BAKE_MAX_FINE_LIGHTS = 2;
+void StaticBakeSetFineLights(const float (*dirs)[3], int count);
+
 // A SKINNED list (sturdy-bassoon#335; the ADR "limb NPCs are skinned on the GPU", 2026-12-10): a display list that
 // loads one matrix a slot from segment 0x0D and draws under it, as an RS NPC's limb list does. Its record pass keeps
 // each vertex in its slot's own space with the slot in the recorded w, and its replay hands the backend the frame's

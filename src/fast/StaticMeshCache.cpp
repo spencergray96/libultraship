@@ -99,6 +99,7 @@ struct Entry {
     const char* rejectReason = nullptr; // a literal, set wherever state becomes Rejected
     bool skinned = false;               // sturdy-bassoon#331: StaticBakeRegisterSkinned
     uint32_t skinSlots = 0;             // sturdy-bassoon#335: the slots its recording loaded (highest + 1)
+    bool smoothShade = false;           // sturdy-bassoon#360: StaticBakeSetSmoothShade
 };
 
 void Reject(Entry& e, const char* reason) {
@@ -109,6 +110,21 @@ void Reject(Entry& e, const char* reason) {
 std::unordered_map<const void*, Entry> sEntries;
 bool sEnabled = false;
 bool sSortByMaterial = true;
+float sFineLights[STATIC_BAKE_MAX_FINE_LIGHTS][3]; // sturdy-bassoon#360: StaticBakeSetFineLights
+int sNumFineLights = 0;
+
+// The unrounded direction behind a light's whole-numbered one, or nullptr: each part within a rounding (and the tick
+// the host's copy may be ahead by) of it.
+const float* FineLight(const F3DLight_t& light) {
+    for (int i = 0; i < sNumFineLights; i++) {
+        const float* f = sFineLights[i];
+        if (fabsf(f[0] - light.dir[0]) < 1.5f && fabsf(f[1] - light.dir[1]) < 1.5f &&
+            fabsf(f[2] - light.dir[2]) < 1.5f) {
+            return f;
+        }
+    }
+    return nullptr;
+}
 
 // The rendering backend, remembered the first time the interpreter reaches this file. The host
 // calls StaticBakeReset() from the game thread's scene-load path, where no Interpreter is in
@@ -564,6 +580,7 @@ void Replay(Interpreter* gfx, Entry& e) {
         u.ambient[c] = (float)ambient.col[c];
     }
     u.numDirLights = (uint32_t)numDir;
+    u.smoothShade = e.smoothShade && !e.skinned ? 1.0f : 0.0f;
     for (int i = 0; i < numDir; i++) {
         const F3DLight_t& light = gfx->mRsp->current_lights[i].l;
         if (e.skinned) {
@@ -571,6 +588,11 @@ void Replay(Interpreter* gfx, Entry& e) {
             for (int c = 0; c < 3; c++) {
                 u.lightDir[i][c] = light.dir[c] / 127.0f;
             }
+        } else if (const float* fine = e.smoothShade ? FineLight(light) : nullptr) {
+            // CalculateNormalDir's step, from the direction before its rounding (sturdy-bassoon#360).
+            Interpreter::TransposedMatrixMul(
+                u.lightDir[i], fine, gfx->mRsp->modelview_matrix_stack[gfx->mRsp->modelview_matrix_stack_size - 1]);
+            Interpreter::NormalizeVector(u.lightDir[i]);
         } else {
             gfx->CalculateNormalDir(&light, u.lightDir[i]);
         }
@@ -905,6 +927,20 @@ void StaticBakeRegister(const void* displayList) {
         return;
     }
     sEntries.emplace(displayList, Entry{});
+}
+
+void StaticBakeSetSmoothShade(const void* displayList, bool on) {
+    auto it = sEntries.find(displayList);
+    if (it != sEntries.end()) {
+        it->second.smoothShade = on;
+    }
+}
+
+void StaticBakeSetFineLights(const float (*dirs)[3], int count) {
+    sNumFineLights = std::clamp(count, 0, STATIC_BAKE_MAX_FINE_LIGHTS);
+    if (sNumFineLights > 0) {
+        memcpy(sFineLights, dirs, sNumFineLights * sizeof(sFineLights[0]));
+    }
 }
 
 void StaticBakeForget(const void* displayList) {
@@ -1719,6 +1755,10 @@ bool StaticBakeSortsByMaterial() {
 void StaticBakeRegister(const void*) {
 }
 void StaticBakeForget(const void*) {
+}
+void StaticBakeSetSmoothShade(const void*, bool) {
+}
+void StaticBakeSetFineLights(const float (*)[3], int) {
 }
 void StaticBakeReset() {
 }
