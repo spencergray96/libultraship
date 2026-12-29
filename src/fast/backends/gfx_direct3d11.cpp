@@ -1044,7 +1044,7 @@ void GfxRenderingAPIDX11::DrawTriangles(float buf_vbo[], size_t buf_vbo_len, siz
 //     a program with alpha has alpha inputs to fade. A vertex recorded without one is not touched.
 static bool StaticBakePatchSource(std::string& src, bool hasFog, uint8_t shadeMask, bool samplesTexel0,
                                   bool samplesTexel1, bool hasAlpha, int numInputs, bool edgeTwin,
-                                  bool skinned) {
+                                  bool skinned, bool smoothShade) {
     static const char* kPosMarker = "result.position = position;";
     static const char* kFogMarker = "result.fog = fog;";
     static const char* kUv0Marker = "result.uv0 = uv0;";
@@ -1089,7 +1089,7 @@ static bool StaticBakePatchSource(std::string& src, bool hasFog, uint8_t shadeMa
           "    float4 uFogColor;\n"
           "    float2 uFogParams;\n" // x = fog_mul, y = fog_offset
           "    uint uNumDirLights;\n"
-          "    float uBakePad;\n"
+          "    float uSmoothShade;\n" // picks the variant (sturdy-bassoon#360); no stage reads it
           "    float4 uAmbient;\n"
           "    float4 uLightDir[" +
           maxLights +
@@ -1226,6 +1226,22 @@ static bool StaticBakePatchSource(std::string& src, bool hasFog, uint8_t shadeMa
               "    }\n"
               "    return min(c, 255.0) / 255.0;\n"
               "}\n\n";
+    }
+    if (smoothShade) {
+        // Smooth shade (sturdy-bassoon#360): the light sum keeps its fractions, and the pixel stage dithers what the
+        // render target would round away. The pattern (interleaved gradient noise) is fixed to the screen, so a face
+        // holding still is still. A pixel already at a whole level keeps it.
+        static const char* kTruncLine = "c = trunc(c + intensity * uLightColor[i].rgb);";
+        static const char* kReturn = "return output;";
+        const size_t truncAt = cb.find(kTruncLine);
+        const size_t returnAt = src.find(kReturn, src.find("PSMain("));
+        if (truncAt == std::string::npos || returnAt == std::string::npos) {
+            return false;
+        }
+        cb.replace(truncAt, strlen(kTruncLine), "c = c + intensity * uLightColor[i].rgb;");
+        src.insert(returnAt, "float bakeDither = frac(52.9829189 * frac(dot(floor(screenSpace.xy), "
+                             "float2(0.06711056, 0.00583715))));\n"
+                             "    output.color.rgb += (bakeDither - 0.5) * (0.99 / 255.0);\n    ");
     }
     src.insert(vsAt, cb);
 
@@ -1397,8 +1413,9 @@ static bool StaticBakePatchSource(std::string& src, bool hasFog, uint8_t shadeMa
 
 struct ShaderProgramD3D11* GfxRenderingAPIDX11::LookupOrCreateStaticShader(struct ShaderProgramD3D11* base,
                                                                            uint8_t shadeMask, bool edgeTwin,
-                                                                           bool skinned) {
-    const auto key = std::make_tuple(base->shader_id0, (uint32_t)base->shader_id1, shadeMask, edgeTwin, skinned);
+                                                                           bool skinned, bool smoothShade) {
+    const auto key =
+        std::make_tuple(base->shader_id0, (uint32_t)base->shader_id1, shadeMask, edgeTwin, skinned, smoothShade);
     auto it = mStaticShaderPool.find(key);
     if (it != mStaticShaderPool.end()) {
         // A failed compile leaves a program with no vertex shader; remember that rather than
@@ -1437,7 +1454,7 @@ struct ShaderProgramD3D11* GfxRenderingAPIDX11::LookupOrCreateStaticShader(struc
     }
     if (!StaticBakePatchSource(source, cc_features.opt_fog, shadeMask, cc_features.usedTextures[0],
                                cc_features.usedTextures[1], cc_features.opt_alpha, cc_features.numInputs, edgeTwin,
-                               skinned)) {
+                               skinned, smoothShade)) {
         // Dump the vertex stage as generated, so a template change that moves the markers is one
         // log read to diagnose rather than a rebuild.
         const size_t at = source.find("VSMain");
@@ -1730,15 +1747,22 @@ void GfxRenderingAPIDX11::DrawStaticTriangles(const StaticBakeDraw& draw, const 
                          mPerFrameCbData.sky_fog_scope == SKY_FOG_SCOPE_EDGE && uniforms.fogEdge[2] > 0.5f &&
                          (((struct ShaderProgramD3D11*)draw.prg)->shader_id1 & SHADER_OPT(FOG)) != 0;
     const bool skinned = mStaticSkin != nullptr;
+    // A smooth list's lit draws only (sturdy-bassoon#360): an unlit one has no light to smooth. A smooth variant that
+    // will not build falls back to the stepped one, which the recorder checked (PrepareStaticShader).
+    bool smoothShade = uniforms.smoothShade > 0.5f && draw.shadeMask != 0 && !skinned;
+    struct ShaderProgramD3D11* const base = (struct ShaderProgramD3D11*)draw.prg;
+    if (smoothShade && LookupOrCreateStaticShader(base, draw.shadeMask, false, false, true) == nullptr) {
+        smoothShade = false;
+    }
     struct ShaderProgramD3D11* variant = nullptr;
     if (edgeTwin) {
-        variant = LookupOrCreateStaticShader((struct ShaderProgramD3D11*)draw.prg, draw.shadeMask, true, skinned);
+        variant = LookupOrCreateStaticShader(base, draw.shadeMask, true, skinned, smoothShade);
         if (variant != nullptr) {
             SkyFogNoteEdgeBakedDraw();
         }
     }
     if (variant == nullptr) {
-        variant = LookupOrCreateStaticShader((struct ShaderProgramD3D11*)draw.prg, draw.shadeMask, false, skinned);
+        variant = LookupOrCreateStaticShader(base, draw.shadeMask, false, skinned, smoothShade);
     }
     if (variant == nullptr) {
         return;
